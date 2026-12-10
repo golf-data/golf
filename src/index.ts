@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { GolfIntelligenceClient } from "./api.js";
+import { SERVER_VERSION, TOOL_METADATA } from "./metadata.js";
 import { requireSpendConfirmation } from "./spend.js";
 import { toolResult } from "./presentation.js";
 
@@ -10,19 +11,6 @@ const api = new GolfIntelligenceClient({
   clientId: process.env.GI_CLIENT_ID?.trim() ?? "",
   activeToken: process.env.GI_ACTIVE_TOKEN?.trim() ?? "",
 });
-
-const READ_ONLY_LOOKUP_ANNOTATIONS = {
-  readOnlyHint: true,
-  openWorldHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-} as const;
-
-const PAID_READ_ONLY_LOOKUP_ANNOTATIONS = {
-  ...READ_ONLY_LOOKUP_ANNOTATIONS,
-  // A repeated paid GI API invocation can consume credits again.
-  idempotentHint: false,
-} as const;
 
 const OAUTH_SECURITY = [{ type: "oauth2" as const, scopes: ["golf:read"] }];
 const OAUTH_SECURITY_CONFIG = {
@@ -34,15 +22,14 @@ const OAUTH_SECURITY_CONFIG = {
 export function createServer(client: GolfIntelligenceClient = api): McpServer {
   const server = new McpServer({
     name: "golf",
-    version: "1.0.2",
+    version: SERVER_VERSION,
   });
 
   server.registerTool(
-    "search_course_groups",
+    TOOL_METADATA.search_course_groups.name,
     {
-      title: "Search Golf Courses",
-      description:
-        "Free (0 credits). Search Golf Intelligence course groups before making a paid detail call. Results come from proprietary StrackaGolf course data, updated daily.",
+      title: TOOL_METADATA.search_course_groups.title,
+      description: TOOL_METADATA.search_course_groups.description,
       inputSchema: {
         keywords: z
           .string()
@@ -61,7 +48,7 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
           .optional()
           .describe("Result offset for pagination"),
       },
-      annotations: READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.search_course_groups.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ keywords, rows, offset }) =>
@@ -77,18 +64,17 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
   );
 
   server.registerTool(
-    "get_course_group_scorecard",
+    TOOL_METADATA.get_course_group_scorecard.name,
     {
-      title: "Get Course Group Scorecard",
-      description:
-        "Paid (1 credit). Get scorecard data for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_scorecard.title,
+      description: TOOL_METADATA.get_course_group_scorecard.description,
       inputSchema: {
         PublicId: z.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: z
           .boolean()
           .describe("Must be true to authorize spending 1 credit"),
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_scorecard.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ PublicId, confirm_spend }) => {
@@ -106,18 +92,17 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
   );
 
   server.registerTool(
-    "get_course_group_gps",
+    TOOL_METADATA.get_course_group_gps.name,
     {
-      title: "Get Course Group Mapping Data",
-      description:
-        "Paid (2 credits). Get mapped course geometry and coordinates for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_gps.title,
+      description: TOOL_METADATA.get_course_group_gps.description,
       inputSchema: {
         PublicId: z.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: z
           .boolean()
           .describe("Must be true to authorize spending 2 credits"),
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_gps.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ PublicId, confirm_spend }) => {
@@ -131,18 +116,17 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
   );
 
   server.registerTool(
-    "get_course_group_detail",
+    TOOL_METADATA.get_course_group_detail.name,
     {
-      title: "Get Course Group Detail",
-      description:
-        "Paid (3 credits). Get detailed Golf Intelligence data for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_detail.title,
+      description: TOOL_METADATA.get_course_group_detail.description,
       inputSchema: {
         PublicId: z.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: z
           .boolean()
           .describe("Must be true to authorize spending 3 credits"),
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_detail.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ PublicId, confirm_spend }) => {
@@ -156,11 +140,10 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
   );
 
   server.registerTool(
-    "get_green_slope_image",
+    TOOL_METADATA.get_green_slope_image.name,
     {
-      title: "Get Green Slope Image",
-      description:
-        "Paid (1 credit). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
+      title: TOOL_METADATA.get_green_slope_image.title,
+      description: TOOL_METADATA.get_green_slope_image.description,
       inputSchema: {
         holeId: z.number().int().positive().describe("Hole identifier"),
         imageSizeType: z
@@ -170,7 +153,7 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
           .boolean()
           .describe("Must be true to authorize spending 1 credit"),
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_green_slope_image.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ holeId, imageSizeType, confirm_spend }) => {
