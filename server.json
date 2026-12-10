@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.golf-data/golf",
   "title": "Golf Course Data by Stracka",
-  "description": "Proprietary StrackaGolf course data, updated daily. Search is free.",
-  "version": "1.0.8",
+  "description": "Maintained golf course data for AI agents. 34,000+ courses, updated daily.",
+  "version": "1.0.9",
   "websiteUrl": "https://golfintelligence.com/",
   "repository": {
     "url": "https://github.com/golf-data/golf",
@@ -21,27 +21,27 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/golf-data/golf/releases/download/v1.0.8/golf.mcpb",
+      "identifier": "https://github.com/golf-data/golf/releases/download/v1.0.9/golf.mcpb",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "GI_CLIENT_ID",
-          "description": "Client ID from API Account at console.golfintelligence.com.",
+          "description": "Client ID from API Account at http://console.golfintelligence.com.",
           "isRequired": true,
           "format": "string",
           "isSecret": false
         },
         {
           "name": "GI_ACTIVE_TOKEN",
-          "description": "Active Token from API Account at console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token.",
+          "description": "Active Token from API Account at http://console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token.",
           "isRequired": true,
           "format": "string",
           "isSecret": true
         }
       ],
-      "fileSha256": "4c8ff7e32ea235c470be270c3f082e91d54dffbb9b69d8897c3ee9727cd75a0b"
+      "fileSha256": "ee442fbf3b66a6686cbb3f9892492bd48ce12e9095d77ab6d704e95ef0f91f49"
     }
   ],
   "remotes": [

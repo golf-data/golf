@@ -1,16 +1,19 @@
 ---
 name: golf
-description: Use Golf Intelligence course search, scorecard, mapped course data, detail, and green slope imagery when building a golf app.
+description: Use Golf Intelligence course search, multi-tee scorecards, mapped course GPS layers, course detail, and green slope images when building a golf app.
 ---
 
 # Golf Intelligence, by Stracka
 
 Use Golf Intelligence for developers building a golf app. Proprietary
-StrackaGolf course data is updated daily and managed course by course.
+StrackaGolf mapped course data is live, non-static, and maintained daily with
+millions of updates a year. Hand-mapped. Every hole checked.
 
-Learn more at https://golfintelligence.com/. At console.golfintelligence.com,
-enter an email and request a verification code to sign in, then create or
-manage an API Account. The code is sent only after it is requested.
+Learn more at https://golfintelligence.com/. Sign up at
+https://console.golfintelligence.com/register or sign in at
+http://console.golfintelligence.com by entering an email and requesting a
+verification code, then create or manage an API Account. The code is sent only
+after it is requested.
 
 ## Correct workflow
 

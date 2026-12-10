@@ -49411,7 +49411,7 @@ var GolfIntelligenceClient = class {
     const { clientId, activeToken } = this.credentials;
     if (!clientId || !activeToken) {
       throw new Error(
-        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at console.golfintelligence.com."
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at http://console.golfintelligence.com."
       );
     }
     const form = new URLSearchParams({
@@ -57505,6 +57505,73 @@ var StdioServerTransport = class {
 // src/index.ts
 import { pathToFileURL } from "node:url";
 
+// src/metadata.ts
+var SERVER_VERSION = "1.0.9";
+var REGISTRY_SERVER_NAME = "io.github.golf-data/golf";
+var SERVER_TITLE = "Golf Course Data by Stracka";
+var SERVER_DESCRIPTION = "Maintained golf course data for AI agents. 34,000+ courses, updated daily.";
+var SERVER_WEBSITE_URL = "https://golfintelligence.com/";
+var SERVER_REPOSITORY = {
+  url: "https://github.com/golf-data/golf",
+  source: "github"
+};
+var SERVER_ICONS = [
+  {
+    src: "https://raw.githubusercontent.com/golf-data/golf/main/assets/logo.svg",
+    mimeType: "image/svg+xml",
+    sizes: ["any"]
+  }
+];
+var READ_ONLY_LOOKUP_ANNOTATIONS = {
+  readOnlyHint: true,
+  openWorldHint: false,
+  destructiveHint: false,
+  idempotentHint: true
+};
+var PAID_READ_ONLY_LOOKUP_ANNOTATIONS = {
+  ...READ_ONLY_LOOKUP_ANNOTATIONS,
+  // A repeated paid GI API invocation can consume credits again.
+  idempotentHint: false
+};
+var TOOL_METADATA = {
+  search_course_groups: {
+    name: "search_course_groups",
+    title: "Search Golf Courses",
+    description: "Free (0 credits). Search Golf Intelligence course groups before making a paid detail call. Results come from proprietary StrackaGolf mapped course data, maintained daily.",
+    annotations: READ_ONLY_LOOKUP_ANNOTATIONS
+  },
+  get_course_group_scorecard: {
+    name: "get_course_group_scorecard",
+    title: "Get Course Group Scorecard",
+    description: "Paid (1 credit). Get multi-tee scorecard data for a course group. Search first, then explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
+  },
+  get_course_group_gps: {
+    name: "get_course_group_gps",
+    title: "Get Course Group Mapping Data",
+    description: "Paid (2 credits). Get mapped course geometry and GPS layers (tees, fairways, bunkers, penalty areas, hole outlines, and greens) for a course group. Search first, then explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
+  },
+  get_course_group_detail: {
+    name: "get_course_group_detail",
+    title: "Get Course Group Detail",
+    description: "Paid (3 credits). Get detailed Golf Intelligence data for a course group. Search first, then explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
+  },
+  get_green_slope_image: {
+    name: "get_green_slope_image",
+    title: "Get Green Slope Image",
+    description: "Paid (1 credit). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
+  }
+};
+var SERVER_CARD_TOOLS = Object.values(TOOL_METADATA).map((tool) => ({
+  name: tool.name,
+  title: tool.title,
+  description: tool.description,
+  annotations: { ...tool.annotations }
+}));
+
 // src/spend.ts
 function requireSpendConfirmation(confirmSpend, credits, toolName) {
   if (!confirmSpend) {
@@ -57578,17 +57645,6 @@ var api = new GolfIntelligenceClient({
   clientId: process.env.GI_CLIENT_ID?.trim() ?? "",
   activeToken: process.env.GI_ACTIVE_TOKEN?.trim() ?? ""
 });
-var READ_ONLY_LOOKUP_ANNOTATIONS = {
-  readOnlyHint: true,
-  openWorldHint: false,
-  destructiveHint: false,
-  idempotentHint: true
-};
-var PAID_READ_ONLY_LOOKUP_ANNOTATIONS = {
-  ...READ_ONLY_LOOKUP_ANNOTATIONS,
-  // A repeated paid GI API invocation can consume credits again.
-  idempotentHint: false
-};
 var OAUTH_SECURITY = [{ type: "oauth2", scopes: ["golf:read"] }];
 var OAUTH_SECURITY_CONFIG = {
   securitySchemes: OAUTH_SECURITY,
@@ -57598,19 +57654,19 @@ var OAUTH_SECURITY_CONFIG = {
 function createServer(client = api) {
   const server = new McpServer({
     name: "golf",
-    version: "1.0.2"
+    version: SERVER_VERSION
   });
   server.registerTool(
-    "search_course_groups",
+    TOOL_METADATA.search_course_groups.name,
     {
-      title: "Search Golf Courses",
-      description: "Free (0 credits). Search Golf Intelligence course groups before making a paid detail call. Results come from proprietary StrackaGolf course data, updated daily.",
+      title: TOOL_METADATA.search_course_groups.title,
+      description: TOOL_METADATA.search_course_groups.description,
       inputSchema: {
         keywords: external_exports.string().min(1).describe("Course, facility, city, region, or other search keywords"),
         rows: external_exports.number().int().positive().optional().describe("Maximum number of results"),
         offset: external_exports.number().int().nonnegative().optional().describe("Result offset for pagination")
       },
-      annotations: READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.search_course_groups.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ keywords, rows, offset }) => toolResult(
@@ -57624,15 +57680,15 @@ function createServer(client = api) {
     )
   );
   server.registerTool(
-    "get_course_group_scorecard",
+    TOOL_METADATA.get_course_group_scorecard.name,
     {
-      title: "Get Course Group Scorecard",
-      description: "Paid (1 credit). Get scorecard data for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_scorecard.title,
+      description: TOOL_METADATA.get_course_group_scorecard.description,
       inputSchema: {
         PublicId: external_exports.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 1 credit")
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_scorecard.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ PublicId, confirm_spend }) => {
@@ -57649,15 +57705,15 @@ function createServer(client = api) {
     }
   );
   server.registerTool(
-    "get_course_group_gps",
+    TOOL_METADATA.get_course_group_gps.name,
     {
-      title: "Get Course Group Mapping Data",
-      description: "Paid (2 credits). Get mapped course geometry and coordinates for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_gps.title,
+      description: TOOL_METADATA.get_course_group_gps.description,
       inputSchema: {
         PublicId: external_exports.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 2 credits")
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_gps.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ PublicId, confirm_spend }) => {
@@ -57670,15 +57726,15 @@ function createServer(client = api) {
     }
   );
   server.registerTool(
-    "get_course_group_detail",
+    TOOL_METADATA.get_course_group_detail.name,
     {
-      title: "Get Course Group Detail",
-      description: "Paid (3 credits). Get detailed Golf Intelligence data for a course group. Search first, then explicitly confirm this charge.",
+      title: TOOL_METADATA.get_course_group_detail.title,
+      description: TOOL_METADATA.get_course_group_detail.description,
       inputSchema: {
         PublicId: external_exports.string().min(1).describe("Course group PublicId from search"),
         confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 3 credits")
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_course_group_detail.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ PublicId, confirm_spend }) => {
@@ -57691,16 +57747,16 @@ function createServer(client = api) {
     }
   );
   server.registerTool(
-    "get_green_slope_image",
+    TOOL_METADATA.get_green_slope_image.name,
     {
-      title: "Get Green Slope Image",
-      description: "Paid (1 credit). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
+      title: TOOL_METADATA.get_green_slope_image.title,
+      description: TOOL_METADATA.get_green_slope_image.description,
       inputSchema: {
         holeId: external_exports.number().int().positive().describe("Hole identifier"),
         imageSizeType: external_exports.enum(["Portrait", "Square"]).describe("Requested image shape"),
         confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 1 credit")
       },
-      annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+      annotations: TOOL_METADATA.get_green_slope_image.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ holeId, imageSizeType, confirm_spend }) => {
@@ -58354,6 +58410,17 @@ function createHttpApp(options = {}) {
   };
   app.get("/.well-known/oauth-authorization-server", authorizationMetadata);
   app.get("/.well-known/oauth-authorization-server/mcp", authorizationMetadata);
+  const serverCardCors = (res) => {
+    res.set("Access-Control-Allow-Origin", "*").set("Access-Control-Allow-Methods", "GET, OPTIONS").set("Access-Control-Allow-Headers", "Content-Type");
+  };
+  app.options("/.well-known/mcp/server-card.json", (_req, res) => {
+    serverCardCors(res);
+    res.status(204).end();
+  });
+  app.get("/.well-known/mcp/server-card.json", (_req, res) => {
+    serverCardCors(res);
+    res.status(200).set("Cache-Control", "public, max-age=3600").json(buildServerCard(oauth));
+  });
   app.post("/oauth/register", (req, res) => {
     try {
       res.status(201).set("Cache-Control", "no-store").json(oauth.registerClient(req.body));
@@ -58503,6 +58570,57 @@ function createHttpApp(options = {}) {
   app.get("/mcp", methodNotAllowed);
   app.delete("/mcp", methodNotAllowed);
   return app;
+}
+function buildServerCard(oauth) {
+  const protectedResource = oauth.protectedResourceMetadata();
+  const authServer = oauth.authorizationServerMetadata();
+  return {
+    $schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+    name: REGISTRY_SERVER_NAME,
+    title: SERVER_TITLE,
+    version: SERVER_VERSION,
+    description: SERVER_DESCRIPTION,
+    websiteUrl: SERVER_WEBSITE_URL,
+    repository: SERVER_REPOSITORY,
+    icons: SERVER_ICONS,
+    remotes: [
+      {
+        type: "streamable-http",
+        url: protectedResource.resource,
+        supportedProtocolVersions: ["2025-06-18", "2025-03-26"],
+        headers: [
+          {
+            name: "X-GI-Client-ID",
+            description: "Client ID from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            isRequired: false,
+            isSecret: false
+          },
+          {
+            name: "X-GI-Active-Token",
+            description: "Active Token from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            isRequired: false,
+            isSecret: true
+          }
+        ]
+      }
+    ],
+    authentication: {
+      required: true,
+      schemes: ["oauth2", "bearer"],
+      oauth2: {
+        issuer: authServer.issuer,
+        resource: protectedResource.resource,
+        protected_resource_metadata: `${authServer.issuer}/.well-known/oauth-protected-resource/mcp`,
+        authorization_server_metadata: `${authServer.issuer}/.well-known/oauth-authorization-server`,
+        authorization_endpoint: authServer.authorization_endpoint,
+        token_endpoint: authServer.token_endpoint,
+        registration_endpoint: authServer.registration_endpoint,
+        scopes_supported: protectedResource.scopes_supported,
+        code_challenge_methods_supported: authServer.code_challenge_methods_supported
+      }
+    },
+    tools: SERVER_CARD_TOOLS
+  };
 }
 function bearerTokenFromHeaders(headers) {
   const value = headerValue(headers, "authorization");

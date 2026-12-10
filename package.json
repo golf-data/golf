@@ -1,7 +1,7 @@
 {
   "name": "golf",
-  "version": "1.0.8",
-  "description": "Golf Intelligence, by Stracka — MCP tools for developers building golf apps.",
+  "version": "1.0.9",
+  "description": "Golf Course Data by Stracka — maintained golf course data MCP server for AI agents.",
   "type": "module",
   "files": [
     "dist",

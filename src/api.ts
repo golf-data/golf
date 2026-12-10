@@ -68,7 +68,7 @@ export class GolfIntelligenceClient {
     const { clientId, activeToken } = this.credentials;
     if (!clientId || !activeToken) {
       throw new Error(
-        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at console.golfintelligence.com.",
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at http://console.golfintelligence.com.",
       );
     }
 

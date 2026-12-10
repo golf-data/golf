@@ -72,16 +72,22 @@ test("no plugin config leaves an unexpanded ${PLUGIN_ROOT} placeholder", async (
 
 test("public copy stays on the approved data and pricing wording", async () => {
   const banned = [
+    /3d\s+greens?/i,
     /laser/i,
+    /\blidar\b/i,
     /\bdrones?\b/i,
     /airplane/i,
+    /\baerial\b/i,
     /satellite/i,
+    /survey\s+equipment/i,
+    /government\s+data/i,
     /one[- ]time/i,
     /\b50 (?:test )?credits\b/i,
     /\b200 credits\b/i,
   ];
   const files = [
     "README.md",
+    "package.json",
     "skills/golf/SKILL.md",
     "manifest.json",
     "server.json",
@@ -89,6 +95,8 @@ test("public copy stays on the approved data and pricing wording", async () => {
     ".cursor-plugin/plugin.json",
     ".claude-plugin/plugin.json",
     "src/index.ts",
+    "src/metadata.ts",
+    "src/http.ts",
   ];
   for (const file of files) {
     const contents = await readFile(file, "utf8");
@@ -128,6 +136,13 @@ test("registry manifests claim golf without displayName", async () => {
   assert.equal("displayName" in claude, false);
 
   const { version } = JSON.parse(await readFile("package.json", "utf8"));
+  const cursor = JSON.parse(await readFile(".cursor-plugin/plugin.json", "utf8"));
+  const mcpb = JSON.parse(await readFile("manifest.json", "utf8"));
+  assert.equal(agent.version, version);
+  assert.equal(claude.version, version);
+  assert.equal(cursor.version, version);
+  assert.equal(mcpb.version, version);
+
   const server = JSON.parse(await readFile("server.json", "utf8"));
   assert.equal(server.name, "io.github.golf-data/golf");
   assert.equal(server.title, "Golf Course Data by Stracka");

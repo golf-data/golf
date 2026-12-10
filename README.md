@@ -1,10 +1,18 @@
 # Golf Course Data by Stracka
 
-> Golf Course Data by Stracka. Proprietary StrackaGolf course data only,
-> updated daily. Search is free. Scorecards, GPS, and 3D greens via API.
+> Maintained golf course data for AI agents. Proprietary mapped courses, built
+> and maintained by the StrackaGolf team: millions of updates a year with daily
+> maintenance, across 34,000+ courses, and a last-updated date on every course.
+> Hand-mapped. Every hole checked. Scorecards, GPS course layers, and green
+> slope images through the API and this MCP server.
 
-Golf Intelligence provides proprietary StrackaGolf course data, updated daily.
-Learn more at [golfintelligence.com](https://golfintelligence.com/).
+Golf Intelligence gives your AI assistant proprietary StrackaGolf course data
+that is kept current — live, non-static mapped course data maintained daily
+across 34,000+ courses. Ask Claude, Cursor, or ChatGPT about any course in
+plain English and get multi-tee scorecards, GPS course layers (tees, fairways,
+bunkers, penalty areas, hole outlines, and greens), and green slope images in
+one consistent format on every mapped hole. Static map data goes stale; this
+does not. Learn more at [golfintelligence.com](https://golfintelligence.com/).
 
 This repository is the installable Cursor / Grok Bot plugin with handle
 `golf`. The Cursor marketplace application source is the public GitHub URL:
@@ -40,9 +48,11 @@ plugin handles remain `golf`.
 
 ## Get API access
 
-Sign in at console.golfintelligence.com without a password: enter your email on
-the login page, request a verification code, then enter the code after it is
-sent. Create an API Account and configure the plugin's two required variables:
+Sign up at [https://console.golfintelligence.com/register](https://console.golfintelligence.com/register)
+or sign in at [http://console.golfintelligence.com](http://console.golfintelligence.com)
+without a password: enter your email on the login page, request a verification
+code, then enter the code after it is sent. Create an API Account and configure
+the plugin's two required variables:
 
 - `GI_CLIENT_ID`: your Client ID
 - `GI_ACTIVE_TOKEN`: your Active Token
@@ -108,9 +118,10 @@ The hosted MCP is available via the official MCP Streamable HTTP transport at:
 https://mcp.golfintelligence.com/mcp
 ```
 
-The production HTTP entrypoint serves that transport at `/mcp` and a health
-check at `/health`. For OpenAI Apps domain verification it also serves
-`GET /.well-known/openai-apps-challenge` as `text/plain` when
+The production HTTP entrypoint serves that transport at `/mcp`, a health
+check at `/health`, and an MCP Server Card at
+`GET /.well-known/mcp/server-card.json`. For OpenAI Apps domain verification it
+also serves `GET /.well-known/openai-apps-challenge` as `text/plain` when
 `OPENAI_APPS_CHALLENGE_TOKEN` (or `OPENAI_APPS_CHALLENGE`) is set; otherwise
 that path returns 404. Start the HTTP server locally with:
 
@@ -210,7 +221,7 @@ npm run build
 npm run pack:mcpb
 ```
 
-`pack:mcpb` uses the official `@anthropic-ai/mcpb pack` CLI to produce `golf.mcpb` and writes its SHA-256 into `server.json`. GitHub Releases host that asset at `https://github.com/golf-data/golf/releases/download/v1.0.2/golf.mcpb`.
+`pack:mcpb` uses the official `@anthropic-ai/mcpb pack` CLI to produce `golf.mcpb` and writes its SHA-256 into `server.json`. GitHub Releases host that asset at `https://github.com/golf-data/golf/releases/download/v1.0.9/golf.mcpb`.
 
 The plugin code is available under the MIT License. Golf Intelligence API data
 remains subject to the terms at
