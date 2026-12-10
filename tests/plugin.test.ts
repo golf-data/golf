@@ -201,6 +201,13 @@ test("committed bundle starts and exposes all Golf Intelligence tools", async ()
     });
     assert.equal(refused.isError, true);
     assert.match(JSON.stringify(refused.content), /costs 3 credits/);
+
+    const refusedSlope = await client.callTool({
+      name: "get_green_slope_image",
+      arguments: { holeId: 1, imageSizeType: "Portrait", confirm_spend: false },
+    });
+    assert.equal(refusedSlope.isError, true);
+    assert.match(JSON.stringify(refusedSlope.content), /costs 5 credits/);
   } finally {
     await client.close();
   }

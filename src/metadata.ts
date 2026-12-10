@@ -62,7 +62,7 @@ export const TOOL_METADATA = {
     name: "get_green_slope_image",
     title: "Get Green Slope Image",
     description:
-      "Paid (1 credit). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
+      "Paid (5 credits). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
     annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
   },
 } as const;

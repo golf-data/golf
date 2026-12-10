@@ -151,13 +151,13 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
           .describe("Requested image shape"),
         confirm_spend: z
           .boolean()
-          .describe("Must be true to authorize spending 1 credit"),
+          .describe("Must be true to authorize spending 5 credits"),
       },
       annotations: TOOL_METADATA.get_green_slope_image.annotations,
       ...OAUTH_SECURITY_CONFIG,
     },
     async ({ holeId, imageSizeType, confirm_spend }) => {
-      requireSpendConfirmation(confirm_spend, 1, "get_green_slope_image");
+      requireSpendConfirmation(confirm_spend, 5, "get_green_slope_image");
       return toolResult(
         await client.request("GET", "/greens/getSlopeImage", {
           query: { holeId: String(holeId), imageSizeType },

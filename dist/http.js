@@ -57561,7 +57561,7 @@ var TOOL_METADATA = {
   get_green_slope_image: {
     name: "get_green_slope_image",
     title: "Get Green Slope Image",
-    description: "Paid (1 credit). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
+    description: "Paid (5 credits). Get a Portrait or Square green slope image for a hole. Explicitly confirm this charge.",
     annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
   }
 };
@@ -57754,13 +57754,13 @@ function createServer(client = api) {
       inputSchema: {
         holeId: external_exports.number().int().positive().describe("Hole identifier"),
         imageSizeType: external_exports.enum(["Portrait", "Square"]).describe("Requested image shape"),
-        confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 1 credit")
+        confirm_spend: external_exports.boolean().describe("Must be true to authorize spending 5 credits")
       },
       annotations: TOOL_METADATA.get_green_slope_image.annotations,
       ...OAUTH_SECURITY_CONFIG
     },
     async ({ holeId, imageSizeType, confirm_spend }) => {
-      requireSpendConfirmation(confirm_spend, 1, "get_green_slope_image");
+      requireSpendConfirmation(confirm_spend, 5, "get_green_slope_image");
       return toolResult(
         await client.request("GET", "/greens/getSlopeImage", {
           query: { holeId: String(holeId), imageSizeType }

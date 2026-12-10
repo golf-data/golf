@@ -31,7 +31,7 @@ confirmed the named call and cost, do not set `confirm_spend=true`.
 - `get_course_group_scorecard`: 1 credit
 - `get_course_group_gps`: 2 credits
 - `get_course_group_detail`: 3 credits
-- `get_green_slope_image`: 1 credit
+- `get_green_slope_image`: 5 credits
 
 ## Access
 

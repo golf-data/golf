@@ -85,7 +85,7 @@ unless `confirm_spend=true`.
 | `get_course_group_scorecard` | Scorecard data | 1 |
 | `get_course_group_gps` | Mapped course geometry and coordinates | 2 |
 | `get_course_group_detail` | Detailed course-group data | 3 |
-| `get_green_slope_image` | Portrait or square green slope image | 1 |
+| `get_green_slope_image` | Portrait or square green slope image | 5 |
 
 ## Authentication
 
