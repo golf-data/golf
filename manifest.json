@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "golf",
   "display_name": "Golf Course Data by Stracka",
-  "version": "1.0.8",
-  "description": "Proprietary StrackaGolf course data, updated daily. Search is free.",
-  "long_description": "Golf Course Data by Stracka. Proprietary StrackaGolf course data only, updated daily. Search is free. Scorecards, GPS, and 3D greens via API.",
+  "version": "1.0.9",
+  "description": "Maintained golf course data for AI agents. 34,000+ courses, updated daily.",
+  "long_description": "Proprietary StrackaGolf mapped course data: millions of updates a year with daily maintenance across 34,000+ courses. Hand-mapped. Every hole checked. Search is free. Scorecards, GPS course layers, and green slope images via API.",
   "author": {
     "name": "Golf Course Data by Stracka",
     "email": "support@golfintelligence.com",
@@ -18,7 +18,19 @@
   "documentation": "https://github.com/golf-data/golf#readme",
   "support": "mailto:support@golfintelligence.com",
   "license": "MIT",
-  "keywords": ["golf", "golf-course", "mcp", "mcp-server", "mapping"],
+  "keywords": [
+    "golf",
+    "golf-course",
+    "golf-course-data",
+    "golf-gps",
+    "scorecards",
+    "mapping",
+    "ai-agents",
+    "mcp",
+    "mcp-server",
+    "claude",
+    "chatgpt"
+  ],
   "server": {
     "type": "node",
     "entry_point": "dist/index.js",
@@ -35,14 +47,14 @@
     "GI_CLIENT_ID": {
       "type": "string",
       "title": "Golf Intelligence Client ID",
-      "description": "Client ID from API Account at console.golfintelligence.com.",
+      "description": "Client ID from API Account at http://console.golfintelligence.com.",
       "required": true,
       "sensitive": false
     },
     "GI_ACTIVE_TOKEN": {
       "type": "string",
       "title": "Golf Intelligence Active Token",
-      "description": "Active Token from API Account at console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token.",
+      "description": "Active Token from API Account at http://console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token.",
       "required": true,
       "sensitive": true
     }
@@ -54,11 +66,11 @@
     },
     {
       "name": "get_course_group_scorecard",
-      "description": "Paid scorecard data for a course group."
+      "description": "Paid multi-tee scorecard data for a course group."
     },
     {
       "name": "get_course_group_gps",
-      "description": "Paid mapped course geometry and coordinates."
+      "description": "Paid mapped course geometry and GPS layers for a course group."
     },
     {
       "name": "get_course_group_detail",

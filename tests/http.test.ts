@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -536,6 +537,136 @@ test("missing or invalid OAuth never falls back to global GI environment credent
     });
     assert.equal(disallowedHeaders.status, 403);
     assert.equal(credentialsSeen.length, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("MCP server card is served at /.well-known/mcp/server-card.json with valid metadata", async () => {
+  const app = createHttpApp({ env: { OAUTH_ENCRYPTION_KEY } });
+  const httpServer = await new Promise<ReturnType<typeof app.listen>>(
+    (resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    },
+  );
+  const { port } = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const preflight = await fetch(
+      `${baseUrl}/.well-known/mcp/server-card.json`,
+      { method: "OPTIONS" },
+    );
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+
+    const response = await fetch(
+      `${baseUrl}/.well-known/mcp/server-card.json`,
+    );
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /application\/json/);
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.match(response.headers.get("cache-control") ?? "", /public/);
+
+    const card = (await response.json()) as {
+      $schema: string;
+      name: string;
+      title: string;
+      version: string;
+      description: string;
+      remotes: Array<{ type: string; url: string }>;
+      authentication: {
+        required: boolean;
+        schemes: string[];
+        oauth2: {
+          issuer: string;
+          resource: string;
+          protected_resource_metadata: string;
+          authorization_server_metadata: string;
+          authorization_endpoint: string;
+          token_endpoint: string;
+          registration_endpoint: string;
+          scopes_supported: string[];
+          code_challenge_methods_supported: string[];
+        };
+      };
+      tools: Array<{ name: string; title: string; description: string }>;
+    };
+
+    const serverJson = JSON.parse(await readFile("server.json", "utf8")) as {
+      name: string;
+      title: string;
+      version: string;
+      description: string;
+    };
+    const protectedResource = (await (
+      await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`)
+    ).json()) as {
+      resource: string;
+      authorization_servers: string[];
+      scopes_supported: string[];
+    };
+    const authServer = (await (
+      await fetch(`${baseUrl}/.well-known/oauth-authorization-server`)
+    ).json()) as {
+      issuer: string;
+      authorization_endpoint: string;
+      token_endpoint: string;
+      registration_endpoint: string;
+      code_challenge_methods_supported: string[];
+    };
+
+    assert.equal(
+      card.$schema,
+      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+    );
+    assert.equal(card.name, serverJson.name);
+    assert.equal(card.title, serverJson.title);
+    assert.equal(card.version, serverJson.version);
+    assert.equal(card.description, serverJson.description);
+    assert.equal(card.remotes[0].type, "streamable-http");
+    assert.equal(card.remotes[0].url, "https://mcp.golfintelligence.com/mcp");
+
+    assert.equal(card.authentication.required, true);
+    assert.deepEqual(card.authentication.schemes, ["oauth2", "bearer"]);
+    assert.equal(card.authentication.oauth2.issuer, authServer.issuer);
+    assert.equal(
+      card.authentication.oauth2.resource,
+      protectedResource.resource,
+    );
+    assert.equal(
+      card.authentication.oauth2.authorization_endpoint,
+      authServer.authorization_endpoint,
+    );
+    assert.equal(
+      card.authentication.oauth2.token_endpoint,
+      authServer.token_endpoint,
+    );
+    assert.equal(
+      card.authentication.oauth2.registration_endpoint,
+      authServer.registration_endpoint,
+    );
+    assert.deepEqual(
+      card.authentication.oauth2.scopes_supported,
+      protectedResource.scopes_supported,
+    );
+    assert.deepEqual(
+      card.authentication.oauth2.code_challenge_methods_supported,
+      authServer.code_challenge_methods_supported,
+    );
+
+    assert.deepEqual(
+      card.tools.map((tool) => tool.name).sort(),
+      [
+        "get_course_group_detail",
+        "get_course_group_gps",
+        "get_course_group_scorecard",
+        "get_green_slope_image",
+        "search_course_groups",
+      ],
+    );
   } finally {
     await new Promise<void>((resolve, reject) => {
       httpServer.close((error?: Error) => (error ? reject(error) : resolve()));

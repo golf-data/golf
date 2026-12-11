@@ -7,6 +7,16 @@ import express from "express";
 import type { Request, Response } from "express";
 import { GolfIntelligenceClient, type Credentials } from "./api.js";
 import { createServer } from "./index.js";
+import {
+  REGISTRY_SERVER_NAME,
+  SERVER_CARD_TOOLS,
+  SERVER_DESCRIPTION,
+  SERVER_ICONS,
+  SERVER_REPOSITORY,
+  SERVER_TITLE,
+  SERVER_VERSION,
+  SERVER_WEBSITE_URL,
+} from "./metadata.js";
 import { OAuthError, OAuthService } from "./oauth.js";
 
 export const CLIENT_ID_HEADER = "x-gi-client-id";
@@ -85,6 +95,24 @@ export function createHttpApp(options: HttpAppOptions = {}) {
   };
   app.get("/.well-known/oauth-authorization-server", authorizationMetadata);
   app.get("/.well-known/oauth-authorization-server/mcp", authorizationMetadata);
+
+  const serverCardCors = (res: Response) => {
+    res
+      .set("Access-Control-Allow-Origin", "*")
+      .set("Access-Control-Allow-Methods", "GET, OPTIONS")
+      .set("Access-Control-Allow-Headers", "Content-Type");
+  };
+  app.options("/.well-known/mcp/server-card.json", (_req: Request, res: Response) => {
+    serverCardCors(res);
+    res.status(204).end();
+  });
+  app.get("/.well-known/mcp/server-card.json", (_req: Request, res: Response) => {
+    serverCardCors(res);
+    res
+      .status(200)
+      .set("Cache-Control", "public, max-age=3600")
+      .json(buildServerCard(oauth));
+  });
 
   app.post("/oauth/register", (req: Request, res: Response) => {
     try {
@@ -275,6 +303,62 @@ export function createHttpApp(options: HttpAppOptions = {}) {
   app.delete("/mcp", methodNotAllowed);
 
   return app;
+}
+
+function buildServerCard(oauth: OAuthService) {
+  const protectedResource = oauth.protectedResourceMetadata();
+  const authServer = oauth.authorizationServerMetadata();
+  return {
+    $schema:
+      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+    name: REGISTRY_SERVER_NAME,
+    title: SERVER_TITLE,
+    version: SERVER_VERSION,
+    description: SERVER_DESCRIPTION,
+    websiteUrl: SERVER_WEBSITE_URL,
+    repository: SERVER_REPOSITORY,
+    icons: SERVER_ICONS,
+    remotes: [
+      {
+        type: "streamable-http",
+        url: protectedResource.resource,
+        supportedProtocolVersions: ["2025-06-18", "2025-03-26"],
+        headers: [
+          {
+            name: "X-GI-Client-ID",
+            description:
+              "Client ID from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            isRequired: false,
+            isSecret: false,
+          },
+          {
+            name: "X-GI-Active-Token",
+            description:
+              "Active Token from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            isRequired: false,
+            isSecret: true,
+          },
+        ],
+      },
+    ],
+    authentication: {
+      required: true,
+      schemes: ["oauth2", "bearer"],
+      oauth2: {
+        issuer: authServer.issuer,
+        resource: protectedResource.resource,
+        protected_resource_metadata: `${authServer.issuer}/.well-known/oauth-protected-resource/mcp`,
+        authorization_server_metadata: `${authServer.issuer}/.well-known/oauth-authorization-server`,
+        authorization_endpoint: authServer.authorization_endpoint,
+        token_endpoint: authServer.token_endpoint,
+        registration_endpoint: authServer.registration_endpoint,
+        scopes_supported: protectedResource.scopes_supported,
+        code_challenge_methods_supported:
+          authServer.code_challenge_methods_supported,
+      },
+    },
+    tools: SERVER_CARD_TOOLS,
+  };
 }
 
 function bearerTokenFromHeaders(

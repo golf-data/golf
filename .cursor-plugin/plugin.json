@@ -1,7 +1,7 @@
 {
   "name": "golf",
-  "version": "1.0.8",
-  "description": "Golf Course Data by Stracka. Proprietary StrackaGolf course data only, updated daily. Search is free. Scorecards, GPS, and 3D greens via API.",
+  "version": "1.0.9",
+  "description": "Proprietary StrackaGolf mapped course data: millions of updates a year with daily maintenance across 34,000+ courses. Hand-mapped. Every hole checked. Search is free. Scorecards, GPS course layers, and green slope images via API.",
   "author": {
     "name": "Golf Course Data by Stracka",
     "email": "support@golfintelligence.com"
@@ -12,8 +12,13 @@
   "keywords": [
     "golf",
     "golf-course-data",
+    "golf-gps",
+    "scorecards",
     "mapping",
-    "mcp"
+    "ai-agents",
+    "mcp",
+    "claude",
+    "chatgpt"
   ],
   "logo": "assets/logo.svg",
   "variables": {
@@ -22,12 +27,12 @@
       "GI_CLIENT_ID": {
         "type": "string",
         "title": "Golf Intelligence Client ID",
-        "description": "Client ID from API Account at console.golfintelligence.com."
+        "description": "Client ID from API Account at http://console.golfintelligence.com."
       },
       "GI_ACTIVE_TOKEN": {
         "type": "string",
         "title": "Golf Intelligence Active Token",
-        "description": "Active Token from API Account at console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token."
+        "description": "Active Token from API Account at http://console.golfintelligence.com. It is exchanged for a bearer token; do not enter a bearer token."
       }
     },
     "required": [
