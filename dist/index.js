@@ -31373,7 +31373,7 @@ async function parseResponse(response) {
 }
 
 // src/metadata.ts
-var SERVER_VERSION = "1.0.9";
+var SERVER_VERSION = "1.0.10";
 var READ_ONLY_LOOKUP_ANNOTATIONS = {
   readOnlyHint: true,
   openWorldHint: false,

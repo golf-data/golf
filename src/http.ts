@@ -352,7 +352,7 @@ function buildServerCard(oauth: OAuthService) {
         authorization_endpoint: authServer.authorization_endpoint,
         token_endpoint: authServer.token_endpoint,
         registration_endpoint: authServer.registration_endpoint,
-        scopes_supported: protectedResource.scopes_supported,
+        scopes_supported: authServer.scopes_supported,
         code_challenge_methods_supported:
           authServer.code_challenge_methods_supported,
       },

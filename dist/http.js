@@ -57506,7 +57506,7 @@ var StdioServerTransport = class {
 import { pathToFileURL } from "node:url";
 
 // src/metadata.ts
-var SERVER_VERSION = "1.0.9";
+var SERVER_VERSION = "1.0.10";
 var REGISTRY_SERVER_NAME = "io.github.golf-data/golf";
 var SERVER_TITLE = "Golf Course Data by Stracka";
 var SERVER_DESCRIPTION = "Maintained golf course data for AI agents. 34,000+ courses, updated daily.";
@@ -57799,6 +57799,8 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 var GOLF_SCOPE = "golf:read";
+var OFFLINE_ACCESS_SCOPE = "offline_access";
+var SUPPORTED_SCOPES = [GOLF_SCOPE, OFFLINE_ACCESS_SCOPE];
 var RESOURCE_PATH = "/mcp";
 var AUTH_REQUEST_LIFETIME_SECONDS = 10 * 60;
 var AUTH_CODE_LIFETIME_SECONDS = 5 * 60;
@@ -57900,7 +57902,7 @@ var OAuthService = class {
       grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: methods,
       code_challenge_methods_supported: ["S256"],
-      scopes_supported: [GOLF_SCOPE]
+      scopes_supported: [...SUPPORTED_SCOPES]
     };
   }
   registerClient(input) {
@@ -57913,7 +57915,7 @@ var OAuthService = class {
     )) {
       throw new OAuthError(
         "invalid_redirect_uri",
-        "Dynamic registration is limited to ChatGPT callback URLs."
+        "Dynamic registration is limited to approved ChatGPT, Claude, and loopback callback URLs."
       );
     }
     if (input.token_endpoint_auth_method !== void 0 && input.token_endpoint_auth_method !== "none") {
@@ -57963,8 +57965,12 @@ var OAuthService = class {
         "S256 PKCE with a valid code_challenge is required."
       );
     }
-    if (!scopeIsAllowed(requestedScope)) {
-      throw new OAuthError("invalid_scope", `Only ${GOLF_SCOPE} is supported.`);
+    const normalizedScope = normalizeScope(requestedScope);
+    if (!normalizedScope) {
+      throw new OAuthError(
+        "invalid_scope",
+        `Only ${GOLF_SCOPE} and ${OFFLINE_ACCESS_SCOPE} are supported.`
+      );
     }
     const request = {
       kind: "authorization_request",
@@ -57973,7 +57979,7 @@ var OAuthService = class {
       clientId,
       redirectUri,
       resource,
-      scope: GOLF_SCOPE,
+      scope: normalizedScope,
       state: stringValue(query.state) || void 0,
       codeChallenge
     };
@@ -58308,7 +58314,17 @@ function isRecord(value) {
 function isAllowedDynamicRedirectUri(value) {
   try {
     const url2 = new URL(value);
-    return url2.protocol === "https:" && url2.hostname === "chatgpt.com" && (url2.pathname.startsWith("/connector/oauth/") || url2.pathname === "/connector_platform_oauth_redirect");
+    if (url2.username || url2.password) return false;
+    if (url2.protocol === "https:" && url2.port === "" && url2.hostname === "chatgpt.com" && (url2.pathname.startsWith("/connector/oauth/") || url2.pathname === "/connector_platform_oauth_redirect")) {
+      return true;
+    }
+    if (url2.protocol === "https:" && url2.port === "" && (url2.hostname === "claude.ai" || url2.hostname === "claude.com") && url2.pathname === "/api/mcp/auth_callback") {
+      return true;
+    }
+    if (url2.protocol === "http:" && (url2.hostname === "localhost" || url2.hostname === "127.0.0.1")) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -58321,9 +58337,19 @@ function isAllowedStaticRedirectUri(value) {
     return false;
   }
 }
+function normalizeScope(scope) {
+  const scopes = [...new Set(scope.split(/\s+/).filter(Boolean))];
+  if (scopes.length === 0) return void 0;
+  if (!scopes.includes(GOLF_SCOPE)) return void 0;
+  if (scopes.some(
+    (item) => item !== GOLF_SCOPE && item !== OFFLINE_ACCESS_SCOPE
+  )) {
+    return void 0;
+  }
+  return scopes.includes(OFFLINE_ACCESS_SCOPE) ? `${GOLF_SCOPE} ${OFFLINE_ACCESS_SCOPE}` : GOLF_SCOPE;
+}
 function scopeIsAllowed(scope) {
-  const scopes = scope.split(/\s+/).filter(Boolean);
-  return scopes.length === 1 && scopes[0] === GOLF_SCOPE;
+  return normalizeScope(scope) !== void 0;
 }
 function subjectFor(clientId) {
   return createHash("sha256").update(`golf-intelligence:${clientId}`).digest("base64url");
@@ -58615,7 +58641,7 @@ function buildServerCard(oauth) {
         authorization_endpoint: authServer.authorization_endpoint,
         token_endpoint: authServer.token_endpoint,
         registration_endpoint: authServer.registration_endpoint,
-        scopes_supported: protectedResource.scopes_supported,
+        scopes_supported: authServer.scopes_supported,
         code_challenge_methods_supported: authServer.code_challenge_methods_supported
       }
     },

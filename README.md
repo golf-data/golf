@@ -221,7 +221,7 @@ npm run build
 npm run pack:mcpb
 ```
 
-`pack:mcpb` uses the official `@anthropic-ai/mcpb pack` CLI to produce `golf.mcpb` and writes its SHA-256 into `server.json`. GitHub Releases host that asset at `https://github.com/golf-data/golf/releases/download/v1.0.9/golf.mcpb`.
+`pack:mcpb` uses the official `@anthropic-ai/mcpb pack` CLI to produce `golf.mcpb` and writes its SHA-256 into `server.json`. GitHub Releases host that asset at `https://github.com/golf-data/golf/releases/download/v1.0.10/golf.mcpb`.
 
 The plugin code is available under the MIT License. Golf Intelligence API data
 remains subject to the terms at
