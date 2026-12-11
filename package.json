@@ -1,6 +1,6 @@
 {
   "name": "golf",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Golf Course Data by Stracka — maintained golf course data MCP server for AI agents.",
   "type": "module",
   "files": [

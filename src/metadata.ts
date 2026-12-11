@@ -1,4 +1,4 @@
-export const SERVER_VERSION = "1.0.9";
+export const SERVER_VERSION = "1.0.10";
 export const REGISTRY_SERVER_NAME = "io.github.golf-data/golf";
 export const SERVER_TITLE = "Golf Course Data by Stracka";
 export const SERVER_DESCRIPTION =

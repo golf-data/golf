@@ -17,6 +17,8 @@ import type { Request } from "express";
 import type { Credentials } from "./api.js";
 
 export const GOLF_SCOPE = "golf:read";
+export const OFFLINE_ACCESS_SCOPE = "offline_access";
+export const SUPPORTED_SCOPES = [GOLF_SCOPE, OFFLINE_ACCESS_SCOPE] as const;
 const RESOURCE_PATH = "/mcp";
 const AUTH_REQUEST_LIFETIME_SECONDS = 10 * 60;
 const AUTH_CODE_LIFETIME_SECONDS = 5 * 60;
@@ -208,7 +210,7 @@ export class OAuthService {
       grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: methods,
       code_challenge_methods_supported: ["S256"],
-      scopes_supported: [GOLF_SCOPE],
+      scopes_supported: [...SUPPORTED_SCOPES],
     };
   }
 
@@ -226,7 +228,7 @@ export class OAuthService {
     ) {
       throw new OAuthError(
         "invalid_redirect_uri",
-        "Dynamic registration is limited to ChatGPT callback URLs.",
+        "Dynamic registration is limited to approved ChatGPT, Claude, and loopback callback URLs.",
       );
     }
     if (
@@ -288,8 +290,12 @@ export class OAuthService {
         "S256 PKCE with a valid code_challenge is required.",
       );
     }
-    if (!scopeIsAllowed(requestedScope)) {
-      throw new OAuthError("invalid_scope", `Only ${GOLF_SCOPE} is supported.`);
+    const normalizedScope = normalizeScope(requestedScope);
+    if (!normalizedScope) {
+      throw new OAuthError(
+        "invalid_scope",
+        `Only ${GOLF_SCOPE} and ${OFFLINE_ACCESS_SCOPE} are supported.`,
+      );
     }
 
     const request: AuthorizationRequest = {
@@ -299,7 +305,7 @@ export class OAuthService {
       clientId,
       redirectUri,
       resource,
-      scope: GOLF_SCOPE,
+      scope: normalizedScope,
       state: stringValue(query.state) || undefined,
       codeChallenge,
     };
@@ -709,10 +715,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isAllowedDynamicRedirectUri(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "chatgpt.com" && (
-      url.pathname.startsWith("/connector/oauth/") ||
-      url.pathname === "/connector_platform_oauth_redirect"
-    );
+    if (url.username || url.password) return false;
+    if (
+      url.protocol === "https:" &&
+      url.port === "" &&
+      url.hostname === "chatgpt.com" &&
+      (url.pathname.startsWith("/connector/oauth/") ||
+        url.pathname === "/connector_platform_oauth_redirect")
+    ) {
+      return true;
+    }
+    if (
+      url.protocol === "https:" &&
+      url.port === "" &&
+      (url.hostname === "claude.ai" || url.hostname === "claude.com") &&
+      url.pathname === "/api/mcp/auth_callback"
+    ) {
+      return true;
+    }
+    if (
+      url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -731,9 +758,24 @@ function isAllowedStaticRedirectUri(value: string): boolean {
   }
 }
 
+function normalizeScope(scope: string): string | undefined {
+  const scopes = [...new Set(scope.split(/\s+/).filter(Boolean))];
+  if (scopes.length === 0) return undefined;
+  if (!scopes.includes(GOLF_SCOPE)) return undefined;
+  if (
+    scopes.some(
+      (item) => item !== GOLF_SCOPE && item !== OFFLINE_ACCESS_SCOPE,
+    )
+  ) {
+    return undefined;
+  }
+  return scopes.includes(OFFLINE_ACCESS_SCOPE)
+    ? `${GOLF_SCOPE} ${OFFLINE_ACCESS_SCOPE}`
+    : GOLF_SCOPE;
+}
+
 function scopeIsAllowed(scope: string): boolean {
-  const scopes = scope.split(/\s+/).filter(Boolean);
-  return scopes.length === 1 && scopes[0] === GOLF_SCOPE;
+  return normalizeScope(scope) !== undefined;
 }
 
 function subjectFor(clientId: string): string {

@@ -615,6 +615,7 @@ test("MCP server card is served at /.well-known/mcp/server-card.json with valid 
       authorization_endpoint: string;
       token_endpoint: string;
       registration_endpoint: string;
+      scopes_supported: string[];
       code_challenge_methods_supported: string[];
     };
 
@@ -650,8 +651,12 @@ test("MCP server card is served at /.well-known/mcp/server-card.json with valid 
     );
     assert.deepEqual(
       card.authentication.oauth2.scopes_supported,
-      protectedResource.scopes_supported,
+      authServer.scopes_supported,
     );
+    assert.deepEqual(authServer.scopes_supported, [
+      "golf:read",
+      "offline_access",
+    ]);
     assert.deepEqual(
       card.authentication.oauth2.code_challenge_methods_supported,
       authServer.code_challenge_methods_supported,
@@ -667,6 +672,249 @@ test("MCP server card is served at /.well-known/mcp/server-card.json with valid 
         "search_course_groups",
       ],
     );
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("OAuth dynamic registration allows Claude and loopback redirects and rejects other hosts", async () => {
+  const app = createHttpApp({ env: { OAUTH_ENCRYPTION_KEY } });
+  const httpServer = await new Promise<ReturnType<typeof app.listen>>(
+    (resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    },
+  );
+  const { port } = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const allowed = [
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://claude.com/api/mcp/auth_callback",
+      "http://localhost:8080/callback",
+      "http://127.0.0.1:54321/callback",
+      "http://localhost/callback",
+      "http://127.0.0.1/cb",
+      "https://chatgpt.com/connector/oauth/abc123",
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+    ];
+    for (const redirectUri of allowed) {
+      const response = await fetch(`${baseUrl}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+        }),
+      });
+      assert.equal(
+        response.status,
+        201,
+        `expected ${redirectUri} to be allowed`,
+      );
+      const body = (await response.json()) as {
+        client_id: string;
+        redirect_uris: string[];
+      };
+      assert.match(body.client_id, /^gi1\./);
+      assert.deepEqual(body.redirect_uris, [redirectUri]);
+    }
+
+    const rejected = [
+      "https://evil.example/callback",
+      "https://claude.ai/other/path",
+      "http://claude.ai/api/mcp/auth_callback",
+      "https://claude.ai:8443/api/mcp/auth_callback",
+      "https://claude.com/api/mcp/other",
+      "http://localhost.evil.com/callback",
+      "http://127.0.0.1.evil.com/callback",
+      "https://localhost:8080/callback",
+      "http://user:pass@localhost:8080/callback",
+      "https://chatgpt.com/other",
+    ];
+    for (const redirectUri of rejected) {
+      const response = await fetch(`${baseUrl}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+        }),
+      });
+      assert.equal(
+        response.status,
+        400,
+        `expected ${redirectUri} to be rejected`,
+      );
+      const body = (await response.json()) as { error: string };
+      assert.equal(body.error, "invalid_redirect_uri");
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("OAuth offline_access scope issues refresh tokens and supports refresh flow for Claude", async () => {
+  const fetchMock: typeof fetch = async (input) => {
+    if (String(input) === AUTH_URL) {
+      return Response.json({ access_token: "gi-api-token", expires_in: 3600 });
+    }
+    return Response.json({ courses: [] });
+  };
+  const app = createHttpApp({
+    env: { OAUTH_ENCRYPTION_KEY },
+    clientFactory: (credentials) =>
+      new GolfIntelligenceClient(credentials, fetchMock),
+  });
+  const httpServer = await new Promise<ReturnType<typeof app.listen>>(
+    (resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    },
+  );
+  const { port } = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+  const verifier = "claude-pkce-verifier-abcdefghijklmnopqrstuvwxyz-0123456789";
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+  try {
+    const authServerMeta = (await (
+      await fetch(`${baseUrl}/.well-known/oauth-authorization-server`)
+    ).json()) as { scopes_supported: string[] };
+    assert.deepEqual(authServerMeta.scopes_supported, [
+      "golf:read",
+      "offline_access",
+    ]);
+
+    const reg = await fetch(`${baseUrl}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const { client_id: clientId } = (await reg.json()) as { client_id: string };
+
+    // Unsupported scopes and offline_access without golf:read are rejected.
+    for (const badScope of ["golf:write", "offline_access", "golf:read admin"]) {
+      const badUrl = new URL(`${baseUrl}/oauth/authorize`);
+      badUrl.search = new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        resource: "https://mcp.golfintelligence.com/mcp",
+        scope: badScope,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString();
+      const badResp = await fetch(badUrl);
+      assert.equal(badResp.status, 400, `expected scope "${badScope}" to fail`);
+    }
+
+    const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
+    authorizeUrl.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      resource: "https://mcp.golfintelligence.com/mcp",
+      scope: "golf:read offline_access",
+      state: "claude-state",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const authorizePage = await fetch(authorizeUrl);
+    assert.equal(authorizePage.status, 200);
+    assert.equal(
+      authorizePage.headers.get("content-security-policy"),
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; frame-ancestors 'none'; base-uri 'none'",
+    );
+    const html = await authorizePage.text();
+    const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
+      html,
+    )?.[1];
+    assert.ok(requestToken);
+
+    const consent = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        authorization_request: requestToken,
+        gi_client_id: "claude-user",
+        gi_active_token: "claude-active-token",
+      }),
+      redirect: "manual",
+    });
+    assert.equal(consent.status, 302);
+    const callback = new URL(consent.headers.get("location")!);
+    assert.equal(callback.origin + callback.pathname, redirectUri);
+    const code = callback.searchParams.get("code");
+    assert.ok(code);
+
+    const tokenResp = await fetch(`${baseUrl}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        resource: "https://mcp.golfintelligence.com/mcp",
+        code,
+        code_verifier: verifier,
+      }),
+    });
+    assert.equal(tokenResp.status, 200);
+    const tokens = (await tokenResp.json()) as {
+      access_token: string;
+      refresh_token: string;
+      scope: string;
+    };
+    assert.equal(tokens.scope, "golf:read offline_access");
+    assert.ok(tokens.refresh_token);
+
+    const refreshResp = await fetch(`${baseUrl}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        resource: "https://mcp.golfintelligence.com/mcp",
+        refresh_token: tokens.refresh_token,
+      }),
+    });
+    assert.equal(refreshResp.status, 200);
+    const refreshed = (await refreshResp.json()) as {
+      access_token: string;
+      refresh_token: string;
+      scope: string;
+    };
+    assert.equal(refreshed.scope, "golf:read offline_access");
+    assert.notEqual(refreshed.refresh_token, tokens.refresh_token);
+
+    const client = new Client({ name: "claude-oauth-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${baseUrl}/mcp`),
+      {
+        requestInit: {
+          headers: { Authorization: `Bearer ${refreshed.access_token}` },
+        },
+      },
+    );
+    try {
+      await client.connect(transport);
+      const result = await client.callTool({
+        name: "search_course_groups",
+        arguments: { keywords: "Pebble Beach" },
+      });
+      assert.equal(result.isError, undefined);
+    } finally {
+      await client.close();
+    }
   } finally {
     await new Promise<void>((resolve, reject) => {
       httpServer.close((error?: Error) => (error ? reject(error) : resolve()));

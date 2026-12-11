@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "golf",
   "display_name": "Golf Course Data by Stracka",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Maintained golf course data for AI agents. 34,000+ courses, updated daily.",
   "long_description": "Proprietary StrackaGolf mapped course data: millions of updates a year with daily maintenance across 34,000+ courses. Hand-mapped. Every hole checked. Search is free. Scorecards, GPS course layers, and green slope images via API.",
   "author": {
