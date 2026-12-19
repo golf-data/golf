@@ -49411,7 +49411,7 @@ var GolfIntelligenceClient = class {
     const { clientId, activeToken } = this.credentials;
     if (!clientId || !activeToken) {
       throw new Error(
-        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at http://console.golfintelligence.com."
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at https://console.golfintelligence.com."
       );
     }
     const form = new URLSearchParams({
@@ -49428,6 +49428,11 @@ var GolfIntelligenceClient = class {
       body: form.toString()
     });
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          `Golf Intelligence authentication failed (${response.status}). Verify your Client ID and Active Token at https://console.golfintelligence.com (make sure you pasted your Active Token, not a login or verification code).`
+        );
+      }
       throw new Error(`Golf Intelligence authentication failed (${response.status}).`);
     }
     const payload = await response.json();
@@ -49448,8 +49453,20 @@ var GolfIntelligenceClient = class {
     this.accessTokenExpiresAt = 0;
   }
 };
+var INSUFFICIENT_CREDITS_PATTERN = /(?:insufficient|no|out of|zero|0)\s+credits?|not enough credits?|credit\s*(?:balance|limit|exhausted|depleted)|credits?\s+(?:required|needed|insufficient|exhausted|depleted)/i;
 async function parseResponse(response) {
   if (!response.ok) {
+    const bodyText = await response.text().catch(() => "");
+    if (response.status === 402 || INSUFFICIENT_CREDITS_PATTERN.test(bodyText)) {
+      throw new Error(
+        `Golf Intelligence request failed (${response.status}): insufficient credits. Reload credits at https://console.golfintelligence.com.`
+      );
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(
+        `Golf Intelligence authentication failed (${response.status}). Verify your Client ID and Active Token at https://console.golfintelligence.com (make sure you pasted your Active Token, not a login or verification code).`
+      );
+    }
     throw new Error(`Golf Intelligence API request failed (${response.status}).`);
   }
   if (response.status === 204) {
@@ -58485,7 +58502,7 @@ function createHttpApp(options = {}) {
       } catch {
         throw new OAuthError(
           "access_denied",
-          "The Client ID or Active Token was not accepted.",
+          "The Client ID or Active Token was not accepted. Verify your Client ID and Active Token at https://console.golfintelligence.com (make sure you pasted your Active Token, not a login or verification code).",
           401
         );
       }
@@ -58616,13 +58633,13 @@ function buildServerCard(oauth) {
         headers: [
           {
             name: "X-GI-Client-ID",
-            description: "Client ID from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            description: "Client ID from API Account at https://console.golfintelligence.com (optional when using OAuth bearer authentication).",
             isRequired: false,
             isSecret: false
           },
           {
             name: "X-GI-Active-Token",
-            description: "Active Token from API Account at http://console.golfintelligence.com (optional when using OAuth bearer authentication).",
+            description: "Active Token from API Account at https://console.golfintelligence.com (optional when using OAuth bearer authentication).",
             isRequired: false,
             isSecret: true
           }
@@ -58696,24 +58713,34 @@ function authorizationPage(requestToken) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Connect Golf Intelligence</title>
   <style>
-    body{font:16px system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1rem;color:#17201b}
-    label{display:block;font-weight:600;margin-top:1rem}input{box-sizing:border-box;width:100%;padding:.7rem;margin-top:.35rem}
-    button{margin-top:1.5rem;padding:.75rem 1rem;background:#176b43;color:white;border:0;border-radius:.25rem}
-    p{line-height:1.5}.note{color:#526057;font-size:.9rem}
+    body{font:16px system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;color:#17201b}
+    label{display:block;font-weight:600;margin-top:1rem}input{box-sizing:border-box;width:100%;padding:.7rem;margin-top:.35rem;border:1px solid #c5d0c8;border-radius:.25rem}
+    button{margin-top:1.5rem;padding:.75rem 1rem;background:#176b43;color:white;border:0;border-radius:.25rem;font-weight:600;cursor:pointer}
+    p{line-height:1.5}a{color:#176b43;font-weight:600}.note{color:#526057;font-size:.9rem}
+    .box{margin-top:1.25rem;padding:.9rem 1rem;background:#f4f8f5;border:1px solid #d5e2d9;border-radius:.35rem;font-size:.93rem}
+    .cta{margin-top:1.25rem;padding:.9rem 1rem;background:#eef6f1;border:1px solid #b8d8c5;border-radius:.35rem}
+    code{background:#e8f0eb;padding:.1rem .3rem;border-radius:.2rem;font-size:.9em}
   </style>
 </head>
 <body>
   <main>
     <h1>Connect Golf Intelligence</h1>
-    <p>Sign in with the Client ID and Active Token from your Golf Intelligence API Account. Calls made through ChatGPT use that account and its credits.</p>
+    <p>Sign in with your Golf Intelligence API Account to access proprietary StrackaGolf course data. Calls made through this connection use your account and its credits.</p>
+    <p class="note">Existing users: open <a href="https://console.golfintelligence.com" target="_blank" rel="noopener noreferrer">console.golfintelligence.com</a>, go to <strong>API Account</strong>, and copy your <strong>Client ID</strong> and <strong>Active Token</strong> (paste your Active Token, not a login or verification code).</p>
     <form method="post" action="/oauth/authorize">
       <input type="hidden" name="authorization_request" value="${escapeHtml(requestToken)}">
       <label for="gi_client_id">Client ID</label>
       <input id="gi_client_id" name="gi_client_id" required autocomplete="username">
       <label for="gi_active_token">Active Token</label>
       <input id="gi_active_token" name="gi_active_token" type="password" required autocomplete="current-password">
-      <button type="submit">Authorize ChatGPT</button>
+      <button type="submit">Authorize</button>
     </form>
+    <div class="cta">
+      <p style="margin:0"><a href="https://golfintelligence.com/#pricing" target="_blank" rel="noopener noreferrer">New to Golf Intelligence? Start with $49/mo Tester (100 credits)</a></p>
+    </div>
+    <div class="box">
+      <p style="margin:0"><strong>Credit model:</strong> <code>search_course_groups</code> is free. Paid data tools require explicit confirmation: Scorecard (1 credit), GPS (2 credits), Detail (3 credits), and Green Slope Image (5 credits).</p>
+    </div>
     <p class="note">Your credentials are validated with Golf Intelligence and bound to encrypted OAuth tokens. They are not logged.</p>
   </main>
 </body>

@@ -31321,7 +31321,7 @@ var GolfIntelligenceClient = class {
     const { clientId, activeToken } = this.credentials;
     if (!clientId || !activeToken) {
       throw new Error(
-        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at http://console.golfintelligence.com."
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at https://console.golfintelligence.com."
       );
     }
     const form = new URLSearchParams({
@@ -31338,6 +31338,11 @@ var GolfIntelligenceClient = class {
       body: form.toString()
     });
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          `Golf Intelligence authentication failed (${response.status}). Verify your Client ID and Active Token at https://console.golfintelligence.com (make sure you pasted your Active Token, not a login or verification code).`
+        );
+      }
       throw new Error(`Golf Intelligence authentication failed (${response.status}).`);
     }
     const payload = await response.json();
@@ -31358,8 +31363,20 @@ var GolfIntelligenceClient = class {
     this.accessTokenExpiresAt = 0;
   }
 };
+var INSUFFICIENT_CREDITS_PATTERN = /(?:insufficient|no|out of|zero|0)\s+credits?|not enough credits?|credit\s*(?:balance|limit|exhausted|depleted)|credits?\s+(?:required|needed|insufficient|exhausted|depleted)/i;
 async function parseResponse(response) {
   if (!response.ok) {
+    const bodyText = await response.text().catch(() => "");
+    if (response.status === 402 || INSUFFICIENT_CREDITS_PATTERN.test(bodyText)) {
+      throw new Error(
+        `Golf Intelligence request failed (${response.status}): insufficient credits. Reload credits at https://console.golfintelligence.com.`
+      );
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(
+        `Golf Intelligence authentication failed (${response.status}). Verify your Client ID and Active Token at https://console.golfintelligence.com (make sure you pasted your Active Token, not a login or verification code).`
+      );
+    }
     throw new Error(`Golf Intelligence API request failed (${response.status}).`);
   }
   if (response.status === 204) {

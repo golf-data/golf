@@ -94,6 +94,7 @@ test("public copy stays on the approved data and pricing wording", async () => {
     "plugin.json",
     ".cursor-plugin/plugin.json",
     ".claude-plugin/plugin.json",
+    "src/api.ts",
     "src/index.ts",
     "src/metadata.ts",
     "src/http.ts",
