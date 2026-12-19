@@ -58311,6 +58311,9 @@ function stringValue(value) {
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function isLoopbackRedirectUrl(url2) {
+  return url2.protocol === "http:" && (url2.hostname === "localhost" || url2.hostname === "127.0.0.1" || url2.hostname === "[::1]");
+}
 function isAllowedDynamicRedirectUri(value) {
   try {
     const url2 = new URL(value);
@@ -58321,7 +58324,7 @@ function isAllowedDynamicRedirectUri(value) {
     if (url2.protocol === "https:" && url2.port === "" && (url2.hostname === "claude.ai" || url2.hostname === "claude.com") && url2.pathname === "/api/mcp/auth_callback") {
       return true;
     }
-    if (url2.protocol === "http:" && (url2.hostname === "localhost" || url2.hostname === "127.0.0.1")) {
+    if (isLoopbackRedirectUrl(url2)) {
       return true;
     }
     return false;
@@ -58332,7 +58335,8 @@ function isAllowedDynamicRedirectUri(value) {
 function isAllowedStaticRedirectUri(value) {
   try {
     const url2 = new URL(value);
-    return url2.protocol === "https:" && Boolean(url2.hostname) || url2.protocol === "http:" && (url2.hostname === "127.0.0.1" || url2.hostname === "localhost");
+    if (url2.username || url2.password) return false;
+    return url2.protocol === "https:" && Boolean(url2.hostname) || isLoopbackRedirectUrl(url2);
   } catch {
     return false;
   }
