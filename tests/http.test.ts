@@ -281,10 +281,12 @@ test("OAuth discovery, PKCE, refresh, and account-bound tool calls work", async 
     }).toString();
     const authorizePage = await fetch(authorizeUrl);
     assert.equal(authorizePage.status, 200);
+    const authorizeCsp = authorizePage.headers.get("content-security-policy");
     assert.equal(
-      authorizePage.headers.get("content-security-policy"),
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://platform.openai.com; frame-ancestors 'none'; base-uri 'none'",
+      authorizeCsp,
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     );
+    assert.ok(!authorizeCsp?.includes("form-action"));
     const invalidAuthorizeUrl = new URL(authorizeUrl);
     invalidAuthorizeUrl.searchParams.set("redirect_uri", "https://evil.example/callback");
     const invalidAuthorizePage = await fetch(invalidAuthorizeUrl);
@@ -720,6 +722,8 @@ test("OAuth dynamic registration allows HTTPS and loopback redirects and rejects
       "http://[::1]/callback",
       "https://chatgpt.com/connector/oauth/abc123",
       "https://chatgpt.com/connector_platform_oauth_redirect",
+      "cursor://anysphere.cursor-mcp/oauth/callback",
+      "grokbot://oauth/callback",
     ];
     for (const redirectUri of allowed) {
       const response = await fetch(`${baseUrl}/oauth/register`, {
@@ -755,7 +759,12 @@ test("OAuth dynamic registration allows HTTPS and loopback redirects and rejects
       "http://user:pass@[::1]:8787/callback",
       "javascript:alert(1)",
       "data:text/html,hi",
+      "file:///etc/passwd",
       "ftp://example.com/callback",
+      "evil://host/callback",
+      "cursor://user:pass@host/callback",
+      "grokbot://user:pass@oauth/callback",
+      "cursor:///callback",
       "not-a-url",
     ];
     for (const redirectUri of rejected) {
@@ -777,7 +786,7 @@ test("OAuth dynamic registration allows HTTPS and loopback redirects and rejects
         error_description: string;
       };
       assert.equal(body.error, "invalid_redirect_uri");
-      assert.match(body.error_description, /https:\/\/.*loopback/i);
+      assert.match(body.error_description, /https:\/\/.*loopback.*cursor:\/\/.*grokbot:\/\//i);
     }
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -858,10 +867,12 @@ test("OAuth offline_access scope issues refresh tokens and supports refresh flow
     }).toString();
     const authorizePage = await fetch(authorizeUrl);
     assert.equal(authorizePage.status, 200);
+    const authorizeCsp = authorizePage.headers.get("content-security-policy");
     assert.equal(
-      authorizePage.headers.get("content-security-policy"),
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai; frame-ancestors 'none'; base-uri 'none'",
+      authorizeCsp,
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     );
+    assert.ok(!authorizeCsp?.includes("form-action"));
     const html = await authorizePage.text();
     const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
       html,
@@ -972,22 +983,15 @@ test("OAuth end-to-end flow works for generic HTTPS and loopback callback URIs",
   const verifier = "loopback-pkce-verifier-abcdefghijklmnopqrstuvwxyz-0123456";
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const cases = [
-    {
-      redirectUri: "https://app.example.com/oauth/callback",
-      expectedOrigin: "https://app.example.com",
-    },
-    {
-      redirectUri: "http://localhost:8787/callback",
-      expectedOrigin: "http://localhost:8787",
-    },
-    {
-      redirectUri: "http://[::1]:8787/callback",
-      expectedOrigin: "http://[::1]:8787",
-    },
+    "https://app.example.com/oauth/callback",
+    "http://localhost:8787/callback",
+    "http://[::1]:8787/callback",
+    "cursor://anysphere.cursor-mcp/oauth/callback",
+    "grokbot://oauth/callback",
   ];
 
   try {
-    for (const { redirectUri, expectedOrigin } of cases) {
+    for (const redirectUri of cases) {
       const reg = await fetch(`${baseUrl}/oauth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1014,10 +1018,12 @@ test("OAuth end-to-end flow works for generic HTTPS and loopback callback URIs",
       }).toString();
       const authorizePage = await fetch(authorizeUrl);
       assert.equal(authorizePage.status, 200);
+      const authorizeCsp = authorizePage.headers.get("content-security-policy");
       assert.equal(
-        authorizePage.headers.get("content-security-policy"),
-        `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${expectedOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+        authorizeCsp,
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
       );
+      assert.ok(!authorizeCsp?.includes("form-action"));
       const html = await authorizePage.text();
       const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
         html,
@@ -1036,7 +1042,10 @@ test("OAuth end-to-end flow works for generic HTTPS and loopback callback URIs",
       });
       assert.equal(consent.status, 302);
       const callback = new URL(consent.headers.get("location")!);
-      assert.equal(callback.origin + callback.pathname, redirectUri);
+      assert.equal(
+        `${callback.protocol}//${callback.host}${callback.pathname}`,
+        redirectUri,
+      );
       assert.equal(callback.searchParams.get("state"), "flow-state");
       const code = callback.searchParams.get("code");
       assert.ok(code);

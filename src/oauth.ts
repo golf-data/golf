@@ -232,7 +232,7 @@ export class OAuthService {
       );
       throw new OAuthError(
         "invalid_redirect_uri",
-        "Dynamic registration requires https:// or http:// loopback (localhost, 127.0.0.1, [::1]) callback URLs.",
+        "Dynamic registration requires https://, http:// loopback (localhost, 127.0.0.1, [::1]), cursor://, or grokbot:// callback URLs.",
       );
     }
     if (
@@ -725,13 +725,23 @@ function isLoopbackRedirectUrl(url: URL): boolean {
   );
 }
 
+const ALLOWED_NATIVE_REDIRECT_SCHEMES = new Set(["cursor:", "grokbot:"]);
+
+function isNativeAppRedirectUrl(url: URL): boolean {
+  return (
+    ALLOWED_NATIVE_REDIRECT_SCHEMES.has(url.protocol) &&
+    Boolean(url.hostname || url.host)
+  );
+}
+
 function isAllowedDynamicRedirectUri(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.username || url.password) return false;
     return (
       (url.protocol === "https:" && Boolean(url.hostname)) ||
-      isLoopbackRedirectUrl(url)
+      isLoopbackRedirectUrl(url) ||
+      isNativeAppRedirectUrl(url)
     );
   } catch {
     return false;
