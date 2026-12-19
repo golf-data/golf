@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   AUTH_URL,
+  CourseGpsCache,
   GolfIntelligenceClient,
   type Credentials,
 } from "../src/api.js";
@@ -90,7 +91,7 @@ test("Streamable HTTP exposes health, tools, annotations, and header auth", asyn
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 5);
+    assert.equal(tools.length, 6);
     for (const tool of tools) {
       assert.deepEqual(tool.annotations, {
         readOnlyHint: true,
@@ -393,7 +394,7 @@ test("OAuth discovery, PKCE, refresh, and account-bound tool calls work", async 
     try {
       await client.connect(transport);
       const tools = await client.listTools();
-      assert.equal(tools.tools.length, 5);
+      assert.equal(tools.tools.length, 6);
       await client.callTool({
         name: "search_course_groups",
         arguments: { keywords: "St Andrews" },
@@ -687,6 +688,7 @@ test("MCP server card is served at /.well-known/mcp/server-card.json with valid 
         "get_course_group_gps",
         "get_course_group_scorecard",
         "get_green_slope_image",
+        "get_hole_geometry",
         "search_course_groups",
       ],
     );
@@ -1217,6 +1219,187 @@ test("OAuth authorize POST and tool calls return actionable credential and credi
       await client.close();
     }
   } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("get_hole_geometry caches per client across HTTP requests and returns real coordinates", async () => {
+  let gpsFetchCount = 0;
+  let now = 5_000_000;
+  const gpsCache = new CourseGpsCache({ now: () => now });
+  const fetchMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === AUTH_URL) {
+      return Response.json({ access_token: "gi-token", expires_in: 3600 });
+    }
+    gpsFetchCount += 1;
+    const publicId = new URL(url).searchParams.get("PublicId") ?? "course-1";
+    return Response.json({
+      publicId,
+      name: "Augusta Test",
+      holes: [
+        {
+          holeId: 11,
+          holeNumber: 1,
+          holeName: "Tea Olive",
+          greenGPSCoordinate: { latitude: 33.502123456, longitude: -82.020987654 },
+        },
+        {
+          holeId: 12,
+          holeNumber: 2,
+          holeName: "Pink Dogwood",
+        },
+      ],
+      gpsItems: [
+        {
+          holeId: 11,
+          gpsType: "Green",
+          shapes: [[{ latitude: 33.502123456, longitude: -82.020987654 }]],
+        },
+        {
+          holeId: 11,
+          gpsType: "Bunker",
+          shapes: [[{ latitude: 33.502555555, longitude: -82.021444444 }]],
+        },
+        {
+          holeId: 12,
+          gpsType: "Fairway",
+          shapes: [[{ latitude: 33.503123456, longitude: -82.022987654 }]],
+        },
+      ],
+    });
+  };
+
+  const app = createHttpApp({
+    env: { OAUTH_ENCRYPTION_KEY },
+    gpsCache,
+    clientFactory: (credentials, cache) =>
+      new GolfIntelligenceClient(credentials, fetchMock, cache),
+  });
+  const httpServer = await new Promise<ReturnType<typeof app.listen>>(
+    (resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    },
+  );
+  const { port } = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const connectClient = async (clientId: string) => {
+    const client = new Client({ name: `test-${clientId}`, version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${baseUrl}/mcp`),
+      {
+        requestInit: {
+          headers: {
+            [CLIENT_ID_HEADER]: clientId,
+            [ACTIVE_TOKEN_HEADER]: `token-${clientId}`,
+          },
+        },
+      },
+    );
+    await client.connect(transport);
+    return client;
+  };
+
+  const clientA = await connectClient("client-a");
+  const clientB = await connectClient("client-b");
+  try {
+    // Missing holeNumber and holeId returns an error without hitting upstream.
+    const missingSelector = await clientA.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "course-1", confirm_spend: true },
+    });
+    assert.equal(missingSelector.isError, true);
+    assert.equal(gpsFetchCount, 0);
+
+    // get_green_slope_image requires confirm_spend for 5 credits.
+    const refusedSlope = await clientA.callTool({
+      name: "get_green_slope_image",
+      arguments: { holeId: 11, imageSizeType: "Square", confirm_spend: false },
+    });
+    assert.equal(refusedSlope.isError, true);
+    assert.match(JSON.stringify(refusedSlope.content), /costs 5 credits/);
+
+    // First hole for client-a fetches upstream (cacheHit: false).
+    const hole1 = await clientA.callTool({
+      name: "get_hole_geometry",
+      arguments: {
+        PublicId: "course-1",
+        holeNumber: 1,
+        gpsTypes: ["green"],
+        confirm_spend: true,
+      },
+    });
+    assert.equal(hole1.isError, undefined);
+    assert.equal(hole1._meta, undefined);
+    const hole1Data = JSON.parse(
+      (hole1 as { content: Array<{ text: string }> }).content[0].text,
+    );
+    assert.equal(hole1Data.cacheHit, false);
+    assert.equal(hole1Data.featureCount, 1);
+    assert.deepEqual(hole1Data.features[0].shapes, [
+      [{ latitude: 33.502123, longitude: -82.020988 }],
+    ]);
+    assert.equal(gpsFetchCount, 1);
+
+    // Second hole for same (client-a, course-1) hits cache across separate HTTP request.
+    const hole2 = await clientA.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "course-1", holeNumber: 2, confirm_spend: true },
+    });
+    const hole2Data = JSON.parse(
+      (hole2 as { content: Array<{ text: string }> }).content[0].text,
+    );
+    assert.equal(hole2Data.cacheHit, true);
+    assert.equal(hole2Data.hole.holeId, 12);
+    assert.equal(hole2Data.features[0].gpsType, "Fairway");
+    assert.equal(gpsFetchCount, 1);
+
+    // Different clientId never gets a cache hit from client-a.
+    const clientBHole1 = await clientB.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "course-1", holeId: 11, confirm_spend: true },
+    });
+    const clientBHole1Data = JSON.parse(
+      (clientBHole1 as { content: Array<{ text: string }> }).content[0].text,
+    );
+    assert.equal(clientBHole1Data.cacheHit, false);
+    assert.equal(clientBHole1Data.featureCount, 2);
+    assert.equal(gpsFetchCount, 2);
+
+    // Calling get_course_group_gps warms the cache for subsequent get_hole_geometry.
+    const gpsSummary = await clientA.callTool({
+      name: "get_course_group_gps",
+      arguments: { PublicId: "course-2", confirm_spend: true },
+    });
+    assert.equal(gpsSummary.isError, undefined);
+    assert.equal(gpsFetchCount, 3);
+
+    const warmedHole = await clientA.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "course-2", holeNumber: 1, confirm_spend: true },
+    });
+    const warmedHoleData = JSON.parse(
+      (warmedHole as { content: Array<{ text: string }> }).content[0].text,
+    );
+    assert.equal(warmedHoleData.cacheHit, true);
+    assert.equal(gpsFetchCount, 3);
+
+    // After 20 minutes, cache expires and refetches.
+    now += 20 * 60 * 1_000 + 1;
+    const afterTtl = await clientA.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "course-1", holeNumber: 1, confirm_spend: true },
+    });
+    const afterTtlData = JSON.parse(
+      (afterTtl as { content: Array<{ text: string }> }).content[0].text,
+    );
+    assert.equal(afterTtlData.cacheHit, false);
+    assert.equal(gpsFetchCount, 4);
+  } finally {
+    await Promise.all([clientA.close(), clientB.close()]);
     await new Promise<void>((resolve, reject) => {
       httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
     });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { GolfIntelligenceClient } from "./api.js";
 import { SERVER_VERSION, TOOL_METADATA } from "./metadata.js";
 import { requireSpendConfirmation } from "./spend.js";
-import { toolResult } from "./presentation.js";
+import { holeGeometryToolResult, toolResult } from "./presentation.js";
 
 const api = new GolfIntelligenceClient({
   clientId: process.env.GI_CLIENT_ID?.trim() ?? "",
@@ -107,11 +107,72 @@ export function createServer(client: GolfIntelligenceClient = api): McpServer {
     },
     async ({ PublicId, confirm_spend }) => {
       requireSpendConfirmation(confirm_spend, 2, "get_course_group_gps");
-      return toolResult(
-        await client.request("GET", "/courses/getCourseGroupGPS", {
-          query: { PublicId },
-        }),
-      );
+      const { data } = await client.getCourseGroupGps(PublicId, {
+        useCache: false,
+      });
+      return toolResult(data);
+    },
+  );
+
+  server.registerTool(
+    TOOL_METADATA.get_hole_geometry.name,
+    {
+      title: TOOL_METADATA.get_hole_geometry.title,
+      description: TOOL_METADATA.get_hole_geometry.description,
+      inputSchema: {
+        PublicId: z
+          .string()
+          .min(1)
+          .describe("Course group PublicId from search_course_groups"),
+        holeNumber: z
+          .number()
+          .int()
+          .positive()
+          .max(36)
+          .optional()
+          .describe(
+            "1-based hole number (e.g. 1-18); required unless holeId is provided",
+          ),
+        holeId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "Specific Golf Intelligence holeId; required unless holeNumber is provided",
+          ),
+        gpsTypes: z
+          .array(z.string().min(1))
+          .optional()
+          .describe(
+            'Optional case-insensitive filter on gpsType (e.g. ["Green", "Fairway", "Bunker", "Tee", "Water"])',
+          ),
+        confirm_spend: z
+          .boolean()
+          .describe(
+            "Must be true to authorize spending 2 credits on a cache miss; cached repeat holes for the same course group within 20 minutes incur 0 additional credits",
+          ),
+      },
+      annotations: TOOL_METADATA.get_hole_geometry.annotations,
+      ...OAUTH_SECURITY_CONFIG,
+    },
+    async ({ PublicId, holeNumber, holeId, gpsTypes, confirm_spend }) => {
+      requireSpendConfirmation(confirm_spend, 2, "get_hole_geometry");
+      if (holeNumber === undefined && holeId === undefined) {
+        throw new Error(
+          "Provide either holeNumber or holeId to select a hole for get_hole_geometry.",
+        );
+      }
+      const { data, cacheHit } = await client.getCourseGroupGps(PublicId, {
+        useCache: true,
+      });
+      return holeGeometryToolResult(data, {
+        publicId: PublicId,
+        holeNumber,
+        holeId,
+        gpsTypes,
+        cacheHit,
+      });
     },
   );
 

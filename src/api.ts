@@ -1,5 +1,7 @@
 export const API_BASE_URL = "https://api.golfintelligence.com";
 export const AUTH_URL = `${API_BASE_URL}/auth/authenticateToken`;
+export const DEFAULT_GPS_CACHE_TTL_MS = 20 * 60 * 1_000;
+export const DEFAULT_GPS_CACHE_MAX_ENTRIES = 100;
 
 export type Fetch = typeof globalThis.fetch;
 
@@ -8,6 +10,87 @@ export type Credentials = {
   activeToken: string;
 };
 
+export type CourseGpsCacheOptions = {
+  ttlMs?: number;
+  maxEntries?: number;
+  now?: () => number;
+};
+
+type CourseGpsCacheEntry = {
+  value: unknown;
+  expiresAt: number;
+};
+
+export class CourseGpsCache {
+  private readonly entries = new Map<string, CourseGpsCacheEntry>();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+  private readonly now: () => number;
+
+  constructor(options: CourseGpsCacheOptions = {}) {
+    this.ttlMs = options.ttlMs ?? DEFAULT_GPS_CACHE_TTL_MS;
+    this.maxEntries = options.maxEntries ?? DEFAULT_GPS_CACHE_MAX_ENTRIES;
+    this.now = options.now ?? Date.now;
+  }
+
+  private key(clientId: string, publicId: string): string {
+    return `${clientId}:${publicId}`;
+  }
+
+  get(
+    clientId: string,
+    publicId: string,
+  ): { hit: true; value: unknown } | { hit: false } {
+    if (!clientId || !publicId) return { hit: false };
+    const cacheKey = this.key(clientId, publicId);
+    const entry = this.entries.get(cacheKey);
+    if (!entry) return { hit: false };
+    if (this.now() >= entry.expiresAt) {
+      this.entries.delete(cacheKey);
+      return { hit: false };
+    }
+    return { hit: true, value: entry.value };
+  }
+
+  set(clientId: string, publicId: string, value: unknown): void {
+    if (!clientId || !publicId || this.maxEntries <= 0 || this.ttlMs <= 0) {
+      return;
+    }
+    const cacheKey = this.key(clientId, publicId);
+    if (this.entries.has(cacheKey)) {
+      this.entries.delete(cacheKey);
+    } else if (this.entries.size >= this.maxEntries) {
+      this.pruneExpired();
+      while (this.entries.size >= this.maxEntries) {
+        const oldestKey = this.entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.entries.delete(oldestKey);
+      }
+    }
+    this.entries.set(cacheKey, {
+      value,
+      expiresAt: this.now() + this.ttlMs,
+    });
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  private pruneExpired(): void {
+    const current = this.now();
+    for (const [cacheKey, entry] of this.entries) {
+      if (current >= entry.expiresAt) {
+        this.entries.delete(cacheKey);
+      }
+    }
+  }
+}
+
 export class GolfIntelligenceClient {
   private accessToken?: string;
   private accessTokenExpiresAt = 0;
@@ -15,10 +98,36 @@ export class GolfIntelligenceClient {
   constructor(
     private readonly credentials: Credentials,
     private readonly fetchImpl: Fetch = globalThis.fetch,
+    private readonly gpsCache: CourseGpsCache = new CourseGpsCache(),
   ) {}
 
   async authenticate(): Promise<void> {
     await this.getAccessToken();
+  }
+
+  async getCourseGroupGps(
+    publicId: string,
+    options: { useCache?: boolean } = {},
+  ): Promise<{ data: unknown; cacheHit: boolean }> {
+    const { clientId, activeToken } = this.credentials;
+    if (!clientId || !activeToken) {
+      throw new Error(
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at https://console.golfintelligence.com.",
+      );
+    }
+
+    if (options.useCache) {
+      const cached = this.gpsCache.get(clientId, publicId);
+      if (cached.hit) {
+        return { data: cached.value, cacheHit: true };
+      }
+    }
+
+    const data = await this.request("GET", "/courses/getCourseGroupGPS", {
+      query: { PublicId: publicId },
+    });
+    this.gpsCache.set(clientId, publicId, data);
+    return { data, cacheHit: false };
   }
 
   async request(

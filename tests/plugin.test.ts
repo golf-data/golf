@@ -193,6 +193,7 @@ test("committed bundle starts and exposes all Golf Intelligence tools", async ()
         "get_course_group_gps",
         "get_course_group_scorecard",
         "get_green_slope_image",
+        "get_hole_geometry",
         "search_course_groups",
       ],
     );
@@ -202,6 +203,13 @@ test("committed bundle starts and exposes all Golf Intelligence tools", async ()
     });
     assert.equal(refused.isError, true);
     assert.match(JSON.stringify(refused.content), /costs 3 credits/);
+
+    const refusedHole = await client.callTool({
+      name: "get_hole_geometry",
+      arguments: { PublicId: "example", holeNumber: 1, confirm_spend: false },
+    });
+    assert.equal(refusedHole.isError, true);
+    assert.match(JSON.stringify(refusedHole.content), /costs 2 credits/);
 
     const refusedSlope = await client.callTool({
       name: "get_green_slope_image",

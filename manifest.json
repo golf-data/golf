@@ -73,6 +73,10 @@
       "description": "Paid mapped course geometry and GPS layers for a course group."
     },
     {
+      "name": "get_hole_geometry",
+      "description": "Paid single-hole polygon and point coordinates with 20-minute per-client course GPS caching."
+    },
+    {
       "name": "get_course_group_detail",
       "description": "Paid detailed course-group data."
     },

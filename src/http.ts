@@ -5,7 +5,11 @@ import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import type { Request, Response } from "express";
-import { GolfIntelligenceClient, type Credentials } from "./api.js";
+import {
+  CourseGpsCache,
+  GolfIntelligenceClient,
+  type Credentials,
+} from "./api.js";
 import { createServer } from "./index.js";
 import {
   REGISTRY_SERVER_NAME,
@@ -24,8 +28,12 @@ export const ACTIVE_TOKEN_HEADER = "x-gi-active-token";
 
 type HttpAppOptions = {
   env?: NodeJS.ProcessEnv;
-  clientFactory?: (credentials: Credentials) => GolfIntelligenceClient;
+  clientFactory?: (
+    credentials: Credentials,
+    gpsCache: CourseGpsCache,
+  ) => GolfIntelligenceClient;
   oauthService?: OAuthService;
+  gpsCache?: CourseGpsCache;
 };
 
 class CredentialHeaderError extends Error {}
@@ -62,9 +70,11 @@ export function credentialsFromHeaders(
 
 export function createHttpApp(options: HttpAppOptions = {}) {
   const env = options.env ?? process.env;
+  const gpsCache = options.gpsCache ?? new CourseGpsCache();
   const clientFactory =
     options.clientFactory ??
-    ((credentials: Credentials) => new GolfIntelligenceClient(credentials));
+    ((credentials: Credentials, cache: CourseGpsCache) =>
+      new GolfIntelligenceClient(credentials, globalThis.fetch, cache));
   const oauth = options.oauthService ?? new OAuthService(env);
   const app = createMcpExpressApp({ host: "0.0.0.0" });
   app.use(express.urlencoded({ extended: false, limit: "32kb" }));
@@ -166,7 +176,7 @@ export function createHttpApp(options: HttpAppOptions = {}) {
       }
       const credentials = { clientId, activeToken };
       try {
-        await clientFactory(credentials).authenticate();
+        await clientFactory(credentials, gpsCache).authenticate();
       } catch {
         throw new OAuthError(
           "access_denied",
@@ -267,7 +277,7 @@ export function createHttpApp(options: HttpAppOptions = {}) {
         return;
       }
       oauth.assertCredentialsAllowed(credentials);
-      const client = clientFactory(credentials);
+      const client = clientFactory(credentials, gpsCache);
       server = createServer(client);
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
@@ -502,7 +512,7 @@ function authorizationPage(requestToken: string): string {
       <p style="margin:0"><a href="https://golfintelligence.com/#pricing" target="_blank" rel="noopener noreferrer">New to Golf Intelligence? Start with $49/mo Tester (100 credits)</a></p>
     </div>
     <div class="box">
-      <p style="margin:0"><strong>Credit model:</strong> <code>search_course_groups</code> is free. Paid data tools require explicit confirmation: Scorecard (1 credit), GPS (2 credits), Detail (3 credits), and Green Slope Image (5 credits).</p>
+      <p style="margin:0"><strong>Credit model:</strong> <code>search_course_groups</code> is free. Paid data tools require explicit confirmation: Scorecard (1 credit), GPS (2 credits), Hole Geometry (2 credits; cached repeat holes for 20 min cost 0 extra), Detail (3 credits), and Green Slope Image (5 credits).</p>
     </div>
     <p class="note">Your credentials are validated with Golf Intelligence and bound to encrypted OAuth tokens. They are not logged.</p>
   </main>

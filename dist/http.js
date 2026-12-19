@@ -49368,17 +49368,99 @@ var import_express3 = __toESM(require_express2(), 1);
 // src/api.ts
 var API_BASE_URL = "https://api.golfintelligence.com";
 var AUTH_URL = `${API_BASE_URL}/auth/authenticateToken`;
+var DEFAULT_GPS_CACHE_TTL_MS = 20 * 60 * 1e3;
+var DEFAULT_GPS_CACHE_MAX_ENTRIES = 100;
+var CourseGpsCache = class {
+  entries = /* @__PURE__ */ new Map();
+  ttlMs;
+  maxEntries;
+  now;
+  constructor(options = {}) {
+    this.ttlMs = options.ttlMs ?? DEFAULT_GPS_CACHE_TTL_MS;
+    this.maxEntries = options.maxEntries ?? DEFAULT_GPS_CACHE_MAX_ENTRIES;
+    this.now = options.now ?? Date.now;
+  }
+  key(clientId, publicId) {
+    return `${clientId}:${publicId}`;
+  }
+  get(clientId, publicId) {
+    if (!clientId || !publicId) return { hit: false };
+    const cacheKey2 = this.key(clientId, publicId);
+    const entry = this.entries.get(cacheKey2);
+    if (!entry) return { hit: false };
+    if (this.now() >= entry.expiresAt) {
+      this.entries.delete(cacheKey2);
+      return { hit: false };
+    }
+    return { hit: true, value: entry.value };
+  }
+  set(clientId, publicId, value) {
+    if (!clientId || !publicId || this.maxEntries <= 0 || this.ttlMs <= 0) {
+      return;
+    }
+    const cacheKey2 = this.key(clientId, publicId);
+    if (this.entries.has(cacheKey2)) {
+      this.entries.delete(cacheKey2);
+    } else if (this.entries.size >= this.maxEntries) {
+      this.pruneExpired();
+      while (this.entries.size >= this.maxEntries) {
+        const oldestKey = this.entries.keys().next().value;
+        if (oldestKey === void 0) break;
+        this.entries.delete(oldestKey);
+      }
+    }
+    this.entries.set(cacheKey2, {
+      value,
+      expiresAt: this.now() + this.ttlMs
+    });
+  }
+  get size() {
+    return this.entries.size;
+  }
+  clear() {
+    this.entries.clear();
+  }
+  pruneExpired() {
+    const current = this.now();
+    for (const [cacheKey2, entry] of this.entries) {
+      if (current >= entry.expiresAt) {
+        this.entries.delete(cacheKey2);
+      }
+    }
+  }
+};
 var GolfIntelligenceClient = class {
-  constructor(credentials, fetchImpl = globalThis.fetch) {
+  constructor(credentials, fetchImpl = globalThis.fetch, gpsCache = new CourseGpsCache()) {
     this.credentials = credentials;
     this.fetchImpl = fetchImpl;
+    this.gpsCache = gpsCache;
   }
   credentials;
   fetchImpl;
+  gpsCache;
   accessToken;
   accessTokenExpiresAt = 0;
   async authenticate() {
     await this.getAccessToken();
+  }
+  async getCourseGroupGps(publicId, options = {}) {
+    const { clientId, activeToken } = this.credentials;
+    if (!clientId || !activeToken) {
+      throw new Error(
+        "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at https://console.golfintelligence.com."
+      );
+    }
+    if (options.useCache) {
+      const cached2 = this.gpsCache.get(clientId, publicId);
+      if (cached2.hit) {
+        return { data: cached2.value, cacheHit: true };
+      }
+    }
+    const data = await this.request("GET", "/courses/getCourseGroupGPS", {
+      query: { PublicId: publicId }
+    });
+    this.gpsCache.set(clientId, publicId, data);
+    return { data, cacheHit: false };
   }
   async request(method, path, options = {}) {
     const url2 = new URL(path, API_BASE_URL);
@@ -57569,6 +57651,12 @@ var TOOL_METADATA = {
     description: "Paid (2 credits). Get mapped course geometry and GPS layers (tees, fairways, bunkers, penalty areas, hole outlines, and greens) for a course group. Search first, then explicitly confirm this charge.",
     annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
   },
+  get_hole_geometry: {
+    name: "get_hole_geometry",
+    title: "Get Hole Geometry",
+    description: "Paid (2 credits on first fetch per course group; 0 additional credits for cached holes within 20 minutes). Get real polygon and point coordinates for a single hole from proprietary StrackaGolf mapped course data (tees, fairways, bunkers, penalty areas, hole outlines, and greens). Search first, then explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS
+  },
   get_course_group_detail: {
     name: "get_course_group_detail",
     title: "Get Course Group Detail",
@@ -57600,18 +57688,237 @@ function requireSpendConfirmation(confirmSpend, credits, toolName) {
 
 // src/presentation.ts
 import { gunzipSync } from "node:zlib";
+var MAX_HOLE_GEOMETRY_BYTES = 65536;
+var MAX_DECOMPRESSED_GPS_BYTES = 16 * 1024 * 1024;
+var HOLE_METADATA_COLUMNS = [
+  "holeId",
+  "holeNumber",
+  "holeName",
+  "holeType",
+  "teeGPSCoordinate",
+  "approachGPSCoordinate",
+  "greenGPSCoordinate"
+];
+var COORDINATE_KEYS = /* @__PURE__ */ new Set([
+  "latitude",
+  "longitude",
+  "lat",
+  "lng",
+  "lon",
+  "x",
+  "y",
+  "z",
+  "altitude",
+  "elevation"
+]);
 function record2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function pick2(value, keys) {
   return Object.fromEntries(keys.filter((k) => value[k] !== void 0).map((k) => [k, value[k]]));
 }
+function decodeGpsItems(value) {
+  let geometry = value.gpsItems;
+  if (typeof value.data === "string" && value.data) {
+    try {
+      const parsed = JSON.parse(
+        gunzipSync(Buffer.from(value.data, "base64"), {
+          maxOutputLength: MAX_DECOMPRESSED_GPS_BYTES
+        }).toString("utf8")
+      );
+      if (Array.isArray(parsed)) {
+        geometry = parsed;
+      } else if (record2(parsed) && Array.isArray(parsed.gpsItems)) {
+        geometry = parsed.gpsItems;
+      } else {
+        geometry = parsed;
+      }
+    } catch {
+      return { failed: true };
+    }
+  }
+  return Array.isArray(geometry) ? { items: geometry } : {};
+}
+function roundCoord(value) {
+  if (!Number.isFinite(value)) return value;
+  return Math.round(value * 1e6) / 1e6;
+}
+function roundCoordinates(value, insideArray = false) {
+  if (typeof value === "number") {
+    return insideArray ? roundCoord(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => roundCoordinates(item, true));
+  }
+  if (record2(value)) {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (typeof entry === "number" && COORDINATE_KEYS.has(key.toLowerCase())) {
+        out[key] = roundCoord(entry);
+      } else {
+        out[key] = roundCoordinates(entry, false);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+function matchesNumericId(candidate, target) {
+  if (typeof candidate === "number") return candidate === target;
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    return trimmed !== "" && Number(trimmed) === target;
+  }
+  return false;
+}
+function normalizeIdKey(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return void 0;
+    const asNumber = Number(trimmed);
+    return Number.isFinite(asNumber) ? String(asNumber) : trimmed;
+  }
+  return void 0;
+}
+function featurePriority(item) {
+  const type = String(item.gpsType ?? "").toLowerCase();
+  if (type.includes("green")) return 0;
+  if (type.includes("tee")) return 1;
+  if (type.includes("fairway")) return 2;
+  if (type.includes("bunker") || type.includes("sand")) return 3;
+  if (type.includes("water") || type.includes("penalty") || type.includes("hazard")) {
+    return 4;
+  }
+  return 5;
+}
+function formatHoleMetadata(hole) {
+  const picked = pick2(hole, HOLE_METADATA_COLUMNS);
+  return roundCoordinates(picked);
+}
+function holeGeometryToolResult(value, options) {
+  if (options.holeNumber === void 0 && options.holeId === void 0) {
+    throw new Error(
+      "Provide either holeNumber or holeId to select a hole for get_hole_geometry."
+    );
+  }
+  const payload = record2(value) ? value : {};
+  const decoded = decodeGpsItems(payload);
+  if (decoded.failed) {
+    throw new Error(
+      "Compressed course GPS geometry could not be decoded for get_hole_geometry."
+    );
+  }
+  const allItems = (decoded.items ?? []).filter(record2);
+  const holeRecords = Array.isArray(payload.holes) ? payload.holes.filter(record2) : [];
+  const matchedRawHoles = options.holeId !== void 0 ? holeRecords.filter((h) => matchesNumericId(h.holeId, options.holeId)) : holeRecords.filter(
+    (h) => matchesNumericId(h.holeNumber, options.holeNumber)
+  );
+  const resolvedHoleIdKeys = /* @__PURE__ */ new Set();
+  for (const hole of matchedRawHoles) {
+    const key = normalizeIdKey(hole.holeId);
+    if (key !== void 0) resolvedHoleIdKeys.add(key);
+  }
+  if (options.holeId !== void 0) {
+    resolvedHoleIdKeys.add(String(options.holeId));
+  }
+  let filtered = allItems.filter((item) => {
+    if (resolvedHoleIdKeys.size > 0) {
+      const itemHoleId = normalizeIdKey(item.holeId);
+      return itemHoleId !== void 0 && resolvedHoleIdKeys.has(itemHoleId);
+    }
+    if (options.holeId !== void 0) {
+      return matchesNumericId(item.holeId, options.holeId);
+    }
+    if (options.holeNumber !== void 0) {
+      return matchesNumericId(item.holeNumber, options.holeNumber);
+    }
+    return false;
+  });
+  if (options.gpsTypes && options.gpsTypes.length > 0) {
+    const allowedTypes = new Set(
+      options.gpsTypes.map((type) => type.trim().toLowerCase()).filter(Boolean)
+    );
+    if (allowedTypes.size > 0) {
+      filtered = filtered.filter(
+        (item) => allowedTypes.has(String(item.gpsType ?? "").toLowerCase())
+      );
+    }
+  }
+  const roundedFeatures = filtered.map(
+    (item) => roundCoordinates(item)
+  );
+  const countsByType = {};
+  for (const item of roundedFeatures) {
+    const type = String(item.gpsType ?? "Unknown");
+    countsByType[type] = (countsByType[type] ?? 0) + 1;
+  }
+  const formattedHoles = matchedRawHoles.map(formatHoleMetadata);
+  const fallbackHole = {
+    ...options.holeId !== void 0 ? { holeId: options.holeId } : {},
+    ...options.holeNumber !== void 0 ? { holeNumber: options.holeNumber } : {}
+  };
+  const courseGroupName = typeof payload.name === "string" && payload.name ? payload.name : typeof payload.courseGroupName === "string" && payload.courseGroupName ? payload.courseGroupName : void 0;
+  const baseResult = {
+    publicId: typeof payload.publicId === "string" && payload.publicId ? payload.publicId : options.publicId,
+    ...courseGroupName ? { courseGroupName } : {},
+    hole: formattedHoles[0] ?? fallbackHole,
+    ...formattedHoles.length > 1 ? { matchedHoles: formattedHoles } : {},
+    cacheHit: options.cacheHit,
+    featureCount: roundedFeatures.length,
+    countsByType,
+    features: roundedFeatures
+  };
+  const maxBytes = options.maxBytes ?? MAX_HOLE_GEOMETRY_BYTES;
+  let text = JSON.stringify(baseResult);
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return {
+      content: [{ type: "text", text }]
+    };
+  }
+  const prioritized = [...roundedFeatures].sort(
+    (a, b) => featurePriority(a) - featurePriority(b)
+  );
+  const truncationNote = 'Output exceeded the 64 KB size cap; some features were omitted. Narrow the request using the gpsTypes filter (e.g. ["Green", "Fairway", "Bunker"]) to retrieve specific layers.';
+  const included = [];
+  for (let i = 0; i < prioritized.length; i += 1) {
+    const candidateFeatures = [...included, prioritized[i]];
+    const candidate = {
+      ...baseResult,
+      featureCount: candidateFeatures.length,
+      features: candidateFeatures,
+      truncated: true,
+      omittedFeatureCount: prioritized.length - candidateFeatures.length,
+      truncationNote
+    };
+    const candidateText = JSON.stringify(candidate);
+    if (Buffer.byteLength(candidateText, "utf8") <= maxBytes) {
+      included.push(prioritized[i]);
+      text = candidateText;
+    }
+  }
+  if (included.length === 0) {
+    const emptyTruncated = {
+      ...baseResult,
+      featureCount: 0,
+      features: [],
+      truncated: true,
+      omittedFeatureCount: prioritized.length,
+      truncationNote
+    };
+    text = JSON.stringify(emptyTruncated);
+  }
+  return {
+    content: [{ type: "text", text }]
+  };
+}
 function coursePresentation(value) {
   if (!record2(value) || typeof value.publicId !== "string") return value;
   const summary = pick2(value, ["publicId", "name", "updatedOn", "courseGroupId", "facility", "courseArchitect", "yearOpened", "guestPolicyTypeId", "courseEnvironmentTypeId", "isElevationData", "tileSets", "courseGroupDataStats", "isActive"]);
   if (Array.isArray(value.holes)) {
-    const columns = ["holeId", "holeNumber", "holeName", "holeType", "teeGPSCoordinate", "approachGPSCoordinate", "greenGPSCoordinate"];
-    summary.holes = value.holes.filter(record2).map((h) => pick2(h, columns));
+    summary.holes = value.holes.filter(record2).map((h) => pick2(h, HOLE_METADATA_COLUMNS));
   }
   if (Array.isArray(value.courses)) {
     summary.courses = value.courses.filter(record2).map((course) => ({
@@ -57628,23 +57935,19 @@ function coursePresentation(value) {
       holeIds: Array.isArray(layout.holes) ? layout.holes.filter(record2).map((h) => h.holeId) : []
     }));
   }
-  let geometry = value.gpsItems;
-  if (typeof value.data === "string" && value.data) {
-    try {
-      geometry = JSON.parse(gunzipSync(Buffer.from(value.data, "base64"), { maxOutputLength: 16 * 1024 * 1024 }).toString("utf8"));
-    } catch {
-      summary.geometryNote = "Compressed geometry could not be summarized; original payload is retained in result metadata.";
-    }
+  const decoded = decodeGpsItems(value);
+  if (decoded.failed) {
+    summary.geometryNote = "Compressed geometry could not be summarized; original payload is retained in result metadata.";
   }
-  if (Array.isArray(geometry)) {
+  if (decoded.items) {
     const counts = {};
     const holeIds = /* @__PURE__ */ new Set();
-    for (const item of geometry.filter(record2)) {
+    for (const item of decoded.items.filter(record2)) {
       const type = String(item.gpsType ?? "Unknown");
       counts[type] = (counts[type] ?? 0) + 1;
       if (item.holeId !== void 0) holeIds.add(item.holeId);
     }
-    summary.geometry = { recordCount: geometry.length, holeCount: holeIds.size, countsByType: counts, note: "Geometry summary only. Full shapes remain in the original payload in result metadata; do not infer shape coordinates from counts." };
+    summary.geometry = { recordCount: decoded.items.length, holeCount: holeIds.size, countsByType: counts, note: "Geometry summary only. Full shapes remain in the original payload in result metadata; do not infer shape coordinates from counts." };
   }
   summary.presentationNote = "Compact course data for model context. All returned tee score rows are included; allocation is the source handicap field. Original API payload, including detailed geometry and auxiliary fields, is retained in _meta.golfRawResult for clients.";
   return summary;
@@ -57735,11 +58038,52 @@ function createServer(client = api) {
     },
     async ({ PublicId, confirm_spend }) => {
       requireSpendConfirmation(confirm_spend, 2, "get_course_group_gps");
-      return toolResult(
-        await client.request("GET", "/courses/getCourseGroupGPS", {
-          query: { PublicId }
-        })
-      );
+      const { data } = await client.getCourseGroupGps(PublicId, {
+        useCache: false
+      });
+      return toolResult(data);
+    }
+  );
+  server.registerTool(
+    TOOL_METADATA.get_hole_geometry.name,
+    {
+      title: TOOL_METADATA.get_hole_geometry.title,
+      description: TOOL_METADATA.get_hole_geometry.description,
+      inputSchema: {
+        PublicId: external_exports.string().min(1).describe("Course group PublicId from search_course_groups"),
+        holeNumber: external_exports.number().int().positive().max(36).optional().describe(
+          "1-based hole number (e.g. 1-18); required unless holeId is provided"
+        ),
+        holeId: external_exports.number().int().positive().optional().describe(
+          "Specific Golf Intelligence holeId; required unless holeNumber is provided"
+        ),
+        gpsTypes: external_exports.array(external_exports.string().min(1)).optional().describe(
+          'Optional case-insensitive filter on gpsType (e.g. ["Green", "Fairway", "Bunker", "Tee", "Water"])'
+        ),
+        confirm_spend: external_exports.boolean().describe(
+          "Must be true to authorize spending 2 credits on a cache miss; cached repeat holes for the same course group within 20 minutes incur 0 additional credits"
+        )
+      },
+      annotations: TOOL_METADATA.get_hole_geometry.annotations,
+      ...OAUTH_SECURITY_CONFIG
+    },
+    async ({ PublicId, holeNumber, holeId, gpsTypes, confirm_spend }) => {
+      requireSpendConfirmation(confirm_spend, 2, "get_hole_geometry");
+      if (holeNumber === void 0 && holeId === void 0) {
+        throw new Error(
+          "Provide either holeNumber or holeId to select a hole for get_hole_geometry."
+        );
+      }
+      const { data, cacheHit } = await client.getCourseGroupGps(PublicId, {
+        useCache: true
+      });
+      return holeGeometryToolResult(data, {
+        publicId: PublicId,
+        holeNumber,
+        holeId,
+        gpsTypes,
+        cacheHit
+      });
     }
   );
   server.registerTool(
@@ -58431,7 +58775,8 @@ function credentialsFromHeaders(headers) {
 }
 function createHttpApp(options = {}) {
   const env = options.env ?? process.env;
-  const clientFactory = options.clientFactory ?? ((credentials) => new GolfIntelligenceClient(credentials));
+  const gpsCache = options.gpsCache ?? new CourseGpsCache();
+  const clientFactory = options.clientFactory ?? ((credentials, cache) => new GolfIntelligenceClient(credentials, globalThis.fetch, cache));
   const oauth = options.oauthService ?? new OAuthService(env);
   const app = createMcpExpressApp({ host: "0.0.0.0" });
   app.use(import_express3.default.urlencoded({ extended: false, limit: "32kb" }));
@@ -58508,7 +58853,7 @@ function createHttpApp(options = {}) {
       }
       const credentials = { clientId, activeToken };
       try {
-        await clientFactory(credentials).authenticate();
+        await clientFactory(credentials, gpsCache).authenticate();
       } catch {
         throw new OAuthError(
           "access_denied",
@@ -58592,7 +58937,7 @@ function createHttpApp(options = {}) {
         return;
       }
       oauth.assertCredentialsAllowed(credentials);
-      const client = clientFactory(credentials);
+      const client = clientFactory(credentials, gpsCache);
       server = createServer(client);
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: void 0
@@ -58776,7 +59121,7 @@ function authorizationPage(requestToken) {
       <p style="margin:0"><a href="https://golfintelligence.com/#pricing" target="_blank" rel="noopener noreferrer">New to Golf Intelligence? Start with $49/mo Tester (100 credits)</a></p>
     </div>
     <div class="box">
-      <p style="margin:0"><strong>Credit model:</strong> <code>search_course_groups</code> is free. Paid data tools require explicit confirmation: Scorecard (1 credit), GPS (2 credits), Detail (3 credits), and Green Slope Image (5 credits).</p>
+      <p style="margin:0"><strong>Credit model:</strong> <code>search_course_groups</code> is free. Paid data tools require explicit confirmation: Scorecard (1 credit), GPS (2 credits), Hole Geometry (2 credits; cached repeat holes for 20 min cost 0 extra), Detail (3 credits), and Green Slope Image (5 credits).</p>
     </div>
     <p class="note">Your credentials are validated with Golf Intelligence and bound to encrypted OAuth tokens. They are not logged.</p>
   </main>
