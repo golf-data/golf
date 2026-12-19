@@ -46,10 +46,17 @@ The official MCP Registry name is **`io.github.golf-data/golf`**. The registry
 does not accept a bare `golf` name. Cursor, Agent Plugins, and Claude Code
 plugin handles remain `golf`.
 
+## Glama listing
+
+[![golf-data/golf MCP server](https://glama.ai/mcp/servers/golf-data/golf/badges/score.svg)](https://glama.ai/mcp/servers/golf-data/golf)
+
+Browse the tools and quality score, or test the server online with MCP Inspector:
+[Golf Course Data by Stracka on Glama](https://glama.ai/mcp/servers/golf-data/golf)
+
 ## Get API access
 
 Sign up at [https://console.golfintelligence.com/register](https://console.golfintelligence.com/register)
-or sign in at [http://console.golfintelligence.com](http://console.golfintelligence.com)
+or sign in at [https://console.golfintelligence.com](https://console.golfintelligence.com)
 without a password: enter your email on the login page, request a verification
 code, then enter the code after it is sent. Create an API Account and configure
 the plugin's two required variables:
