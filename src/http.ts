@@ -130,25 +130,25 @@ export function createHttpApp(options: HttpAppOptions = {}) {
       const { requestToken, request } = oauth.createAuthorizationRequest(
         req.query as Record<string, unknown>,
       );
-      // Browsers can apply form-action to the redirect after the form POST.
-      // Only allow the callback origin after OAuth redirect validation succeeds.
-      const callbackOrigin = new URL(request.redirectUri).origin;
-      // OpenAI's draft scanner relays the ChatGPT callback back to the platform.
-      // Keep this exception limited to the validated ChatGPT callback origin.
-      const formDestinations = callbackOrigin === "https://chatgpt.com"
-        ? `${callbackOrigin} https://platform.openai.com`
-        : callbackOrigin;
+      console.info(
+        `[oauth/authorize] GET status=200 outcome=render redirect=${summarizeRedirectTarget(request.redirectUri)}`,
+      );
       res
         .status(200)
         .set("Cache-Control", "no-store")
         .set("Pragma", "no-cache")
         .set(
           "Content-Security-Policy",
-          `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${formDestinations}; frame-ancestors 'none'; base-uri 'none'`,
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
         )
         .type("html")
         .send(authorizationPage(requestToken));
     } catch (error) {
+      const status = error instanceof OAuthError ? error.status : 500;
+      const outcome = error instanceof OAuthError ? error.error : "server_error";
+      console.info(
+        `[oauth/authorize] GET status=${status} outcome=${outcome} redirect=${summarizeRedirectTarget(req.query.redirect_uri)}`,
+      );
       sendAuthorizationError(res, error);
     }
   });
@@ -179,6 +179,9 @@ export function createHttpApp(options: HttpAppOptions = {}) {
       redirect.searchParams.set("code", result.code);
       if (result.state) redirect.searchParams.set("state", result.state);
       redirect.searchParams.set("iss", oauth.config.issuer);
+      console.info(
+        `[oauth/authorize] POST status=302 outcome=redirect_code redirect=${summarizeRedirectTarget(result.redirectUri)}`,
+      );
       res
         .status(302)
         .set("Cache-Control", "no-store")
@@ -186,15 +189,27 @@ export function createHttpApp(options: HttpAppOptions = {}) {
     } catch (error) {
       if (requestToken && error instanceof OAuthError) {
         try {
+          const errorRedirect = oauth.authorizationErrorRedirect(
+            requestToken,
+            error,
+          );
+          console.info(
+            `[oauth/authorize] POST status=302 outcome=redirect_error redirect=${summarizeRedirectTarget(errorRedirect)}`,
+          );
           res
             .status(302)
             .set("Cache-Control", "no-store")
-            .redirect(oauth.authorizationErrorRedirect(requestToken, error));
+            .redirect(errorRedirect);
           return;
         } catch {
           // An invalid request envelope has no trusted redirect target.
         }
       }
+      const status = error instanceof OAuthError ? error.status : 500;
+      const outcome = error instanceof OAuthError ? error.error : "server_error";
+      console.info(
+        `[oauth/authorize] POST status=${status} outcome=${outcome} redirect=none`,
+      );
       sendAuthorizationError(res, error);
     }
   });
@@ -384,6 +399,19 @@ function bodyRecord(value: unknown): Record<string, unknown> {
 function bodyString(value: unknown, name: string): string {
   const field = bodyRecord(value)[name];
   return typeof field === "string" ? field.trim() : "";
+}
+
+function summarizeRedirectTarget(redirectUri: unknown): string {
+  if (typeof redirectUri !== "string" || !redirectUri.trim()) {
+    return "none";
+  }
+  try {
+    const parsed = new URL(redirectUri.trim());
+    const host = parsed.host || parsed.hostname;
+    return host ? `${parsed.protocol}//${host}` : "none";
+  } catch {
+    return "none";
+  }
 }
 
 function sendMcpUnauthorized(

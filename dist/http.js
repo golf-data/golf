@@ -57936,7 +57936,7 @@ var OAuthService = class {
       );
       throw new OAuthError(
         "invalid_redirect_uri",
-        "Dynamic registration requires https:// or http:// loopback (localhost, 127.0.0.1, [::1]) callback URLs."
+        "Dynamic registration requires https://, http:// loopback (localhost, 127.0.0.1, [::1]), cursor://, or grokbot:// callback URLs."
       );
     }
     if (input.token_endpoint_auth_method !== void 0 && input.token_endpoint_auth_method !== "none") {
@@ -58335,11 +58335,15 @@ function isRecord(value) {
 function isLoopbackRedirectUrl(url2) {
   return url2.protocol === "http:" && (url2.hostname === "localhost" || url2.hostname === "127.0.0.1" || url2.hostname === "[::1]");
 }
+var ALLOWED_NATIVE_REDIRECT_SCHEMES = /* @__PURE__ */ new Set(["cursor:", "grokbot:"]);
+function isNativeAppRedirectUrl(url2) {
+  return ALLOWED_NATIVE_REDIRECT_SCHEMES.has(url2.protocol) && Boolean(url2.hostname || url2.host);
+}
 function isAllowedDynamicRedirectUri(value) {
   try {
     const url2 = new URL(value);
     if (url2.username || url2.password) return false;
-    return url2.protocol === "https:" && Boolean(url2.hostname) || isLoopbackRedirectUrl(url2);
+    return url2.protocol === "https:" && Boolean(url2.hostname) || isLoopbackRedirectUrl(url2) || isNativeAppRedirectUrl(url2);
   } catch {
     return false;
   }
@@ -58475,13 +58479,19 @@ function createHttpApp(options = {}) {
       const { requestToken, request } = oauth.createAuthorizationRequest(
         req.query
       );
-      const callbackOrigin = new URL(request.redirectUri).origin;
-      const formDestinations = callbackOrigin === "https://chatgpt.com" ? `${callbackOrigin} https://platform.openai.com` : callbackOrigin;
+      console.info(
+        `[oauth/authorize] GET status=200 outcome=render redirect=${summarizeRedirectTarget(request.redirectUri)}`
+      );
       res.status(200).set("Cache-Control", "no-store").set("Pragma", "no-cache").set(
         "Content-Security-Policy",
-        `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${formDestinations}; frame-ancestors 'none'; base-uri 'none'`
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
       ).type("html").send(authorizationPage(requestToken));
     } catch (error51) {
+      const status = error51 instanceof OAuthError ? error51.status : 500;
+      const outcome = error51 instanceof OAuthError ? error51.error : "server_error";
+      console.info(
+        `[oauth/authorize] GET status=${status} outcome=${outcome} redirect=${summarizeRedirectTarget(req.query.redirect_uri)}`
+      );
       sendAuthorizationError(res, error51);
     }
   });
@@ -58511,15 +58521,30 @@ function createHttpApp(options = {}) {
       redirect2.searchParams.set("code", result.code);
       if (result.state) redirect2.searchParams.set("state", result.state);
       redirect2.searchParams.set("iss", oauth.config.issuer);
+      console.info(
+        `[oauth/authorize] POST status=302 outcome=redirect_code redirect=${summarizeRedirectTarget(result.redirectUri)}`
+      );
       res.status(302).set("Cache-Control", "no-store").redirect(redirect2.toString());
     } catch (error51) {
       if (requestToken && error51 instanceof OAuthError) {
         try {
-          res.status(302).set("Cache-Control", "no-store").redirect(oauth.authorizationErrorRedirect(requestToken, error51));
+          const errorRedirect = oauth.authorizationErrorRedirect(
+            requestToken,
+            error51
+          );
+          console.info(
+            `[oauth/authorize] POST status=302 outcome=redirect_error redirect=${summarizeRedirectTarget(errorRedirect)}`
+          );
+          res.status(302).set("Cache-Control", "no-store").redirect(errorRedirect);
           return;
         } catch {
         }
       }
+      const status = error51 instanceof OAuthError ? error51.status : 500;
+      const outcome = error51 instanceof OAuthError ? error51.error : "server_error";
+      console.info(
+        `[oauth/authorize] POST status=${status} outcome=${outcome} redirect=none`
+      );
       sendAuthorizationError(res, error51);
     }
   });
@@ -58681,6 +58706,18 @@ function bodyRecord(value) {
 function bodyString(value, name) {
   const field = bodyRecord(value)[name];
   return typeof field === "string" ? field.trim() : "";
+}
+function summarizeRedirectTarget(redirectUri) {
+  if (typeof redirectUri !== "string" || !redirectUri.trim()) {
+    return "none";
+  }
+  try {
+    const parsed = new URL(redirectUri.trim());
+    const host = parsed.host || parsed.hostname;
+    return host ? `${parsed.protocol}//${host}` : "none";
+  } catch {
+    return "none";
+  }
 }
 function sendMcpUnauthorized(res, oauth, detail = "OAuth authentication is required.", invalidToken = false) {
   const metadataUrl = `${oauth.config.issuer}/.well-known/oauth-protected-resource/mcp`;
