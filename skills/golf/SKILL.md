@@ -30,8 +30,11 @@ confirmed the named call and cost, do not set `confirm_spend=true`.
 - `search_course_groups`: 0 credits
 - `get_course_group_scorecard`: 1 credit
 - `get_course_group_gps`: 2 credits
+- `get_hole_geometry`: 2 credits on first fetch per course group (0 additional credits for cached repeat holes on the same course group within 20 minutes)
 - `get_course_group_detail`: 3 credits
 - `get_green_slope_image`: 5 credits
+
+Use `get_hole_geometry` (with `holeNumber` or `holeId`, and optional `gpsTypes`) when you need real polygon and point coordinates directly in model context for maps or visualizations. Calling `get_course_group_gps` first also warms the 20-minute per-client cache for subsequent `get_hole_geometry` calls on that course group.
 
 ## Access
 

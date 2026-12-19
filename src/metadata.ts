@@ -51,6 +51,13 @@ export const TOOL_METADATA = {
       "Paid (2 credits). Get mapped course geometry and GPS layers (tees, fairways, bunkers, penalty areas, hole outlines, and greens) for a course group. Search first, then explicitly confirm this charge.",
     annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
   },
+  get_hole_geometry: {
+    name: "get_hole_geometry",
+    title: "Get Hole Geometry",
+    description:
+      "Paid (2 credits on first fetch per course group; 0 additional credits for cached holes within 20 minutes). Get real polygon and point coordinates for a single hole from proprietary StrackaGolf mapped course data (tees, fairways, bunkers, penalty areas, hole outlines, and greens). Search first, then explicitly confirm this charge.",
+    annotations: PAID_READ_ONLY_LOOKUP_ANNOTATIONS,
+  },
   get_course_group_detail: {
     name: "get_course_group_detail",
     title: "Get Course Group Detail",

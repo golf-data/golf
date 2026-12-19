@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { toolResult } from "../src/presentation.js";
+import {
+  MAX_HOLE_GEOMETRY_BYTES,
+  holeGeometryToolResult,
+  toolResult,
+} from "../src/presentation.js";
 
 test("complete scorecard survives model presentation without duplicating auxiliary data", () => {
   const holes = Array.from({ length: 18 }, (_, i) => ({ holeId: i + 101, holeNumber: i + 1, par: 4, yardage: 400 + i, allocation: 18 - i, holeDataStats: { extra: "x".repeat(10000) } }));
@@ -36,4 +40,213 @@ test("non-course responses retain their original content", () => {
   const original = { results: [{ publicId: "sample" }], count: 1 };
   assert.deepEqual(JSON.parse(toolResult(original).content[0].text), original);
   assert.equal(toolResult(original)._meta, undefined);
+});
+
+test("holeGeometryToolResult resolves raw gpsItems by holeNumber and holeId with 6-decimal rounding", () => {
+  const payload = {
+    publicId: "pebble-pub",
+    name: "Pebble Beach Golf Links",
+    holes: [
+      {
+        holeId: 1001,
+        holeNumber: 1,
+        holeName: "Hole 1",
+        holeType: "Par4",
+        teeGPSCoordinate: { latitude: 36.567891234, longitude: -121.950123456 },
+        approachGPSCoordinate: { latitude: 36.568123987, longitude: -121.949876543 },
+        greenGPSCoordinate: { latitude: 36.568999999, longitude: -121.948111111 },
+      },
+      {
+        holeId: 1002,
+        holeNumber: "2",
+        holeName: "Hole 2",
+        holeType: "Par5",
+      },
+    ],
+    gpsItems: [
+      {
+        holeId: 1001,
+        gpsType: "Green",
+        shapes: [[{ latitude: 36.568999999, longitude: -121.948111111 }]],
+      },
+      {
+        holeId: 1001,
+        gpsType: "Bunker",
+        coordinates: [[[-121.948555555, 36.568444444]]],
+      },
+      {
+        holeId: 1002,
+        gpsType: "Fairway",
+        shapes: [[{ latitude: 36.570123456, longitude: -121.947654321 }]],
+      },
+    ],
+  };
+
+  const byNumber = holeGeometryToolResult(payload, {
+    publicId: "pebble-pub",
+    holeNumber: 1,
+    cacheHit: false,
+  });
+  const parsed1 = JSON.parse(byNumber.content[0].text);
+  assert.equal(parsed1.publicId, "pebble-pub");
+  assert.equal(parsed1.courseGroupName, "Pebble Beach Golf Links");
+  assert.equal(parsed1.cacheHit, false);
+  assert.equal(parsed1.featureCount, 2);
+  assert.deepEqual(parsed1.countsByType, { Green: 1, Bunker: 1 });
+  assert.deepEqual(parsed1.hole.teeGPSCoordinate, {
+    latitude: 36.567891,
+    longitude: -121.950123,
+  });
+  assert.deepEqual(parsed1.features[0].shapes, [
+    [{ latitude: 36.569, longitude: -121.948111 }],
+  ]);
+  assert.deepEqual(parsed1.features[1].coordinates, [
+    [[-121.948556, 36.568444]],
+  ]);
+
+  const byStringHoleNumber = holeGeometryToolResult(payload, {
+    publicId: "pebble-pub",
+    holeNumber: 2,
+    cacheHit: true,
+  });
+  const parsed2 = JSON.parse(byStringHoleNumber.content[0].text);
+  assert.equal(parsed2.cacheHit, true);
+  assert.equal(parsed2.hole.holeId, 1002);
+  assert.equal(parsed2.featureCount, 1);
+  assert.equal(parsed2.features[0].gpsType, "Fairway");
+
+  const byId = holeGeometryToolResult(payload, {
+    publicId: "pebble-pub",
+    holeId: 1001,
+    gpsTypes: ["bunker"],
+    cacheHit: true,
+  });
+  const parsedById = JSON.parse(byId.content[0].text);
+  assert.equal(parsedById.featureCount, 1);
+  assert.deepEqual(parsedById.countsByType, { Bunker: 1 });
+  assert.equal(parsedById.features[0].gpsType, "Bunker");
+});
+
+test("holeGeometryToolResult decodes base64-gzipped data, filters gpsTypes case-insensitively, and handles multi-course holes", () => {
+  const gpsItems = [
+    { holeId: 201, gpsType: "Green", shapes: [[{ lat: 33.501234567, lng: -82.021234567 }]] },
+    { holeId: 201, gpsType: "Water", shapes: [[{ lat: 33.502234567, lng: -82.022234567 }]] },
+    { holeId: 301, gpsType: "Green", shapes: [[{ lat: 33.503234567, lng: -82.023234567 }]] },
+  ];
+  const payload = {
+    publicId: "multi-course",
+    holes: [
+      { holeId: 201, holeNumber: 1, holeName: "North 1" },
+      { holeId: 301, holeNumber: 1, holeName: "South 1" },
+    ],
+    data: gzipSync(JSON.stringify(gpsItems)).toString("base64"),
+  };
+
+  const result = holeGeometryToolResult(payload, {
+    publicId: "multi-course",
+    holeNumber: 1,
+    gpsTypes: ["GREEN"],
+    cacheHit: false,
+  });
+  const parsed = JSON.parse(result.content[0].text);
+  assert.equal(parsed.matchedHoles.length, 2);
+  assert.equal(parsed.featureCount, 2);
+  assert.deepEqual(parsed.countsByType, { Green: 2 });
+  assert.deepEqual(parsed.features[0].shapes, [[{ lat: 33.501235, lng: -82.021235 }]]);
+
+  assert.throws(
+    () =>
+      holeGeometryToolResult(payload, {
+        publicId: "multi-course",
+        cacheHit: false,
+      }),
+    /Provide either holeNumber or holeId/,
+  );
+});
+
+test("holeGeometryToolResult falls back to item.holeNumber when value.holes is absent", () => {
+  const payload = {
+    publicId: "no-holes-meta",
+    gpsItems: [
+      { holeNumber: 7, gpsType: "Tee", shapes: [[{ latitude: 36.5, longitude: -121.9 }]] },
+      { holeNumber: 8, gpsType: "Tee", shapes: [[{ latitude: 36.6, longitude: -121.8 }]] },
+    ],
+  };
+  const result = holeGeometryToolResult(payload, {
+    publicId: "no-holes-meta",
+    holeNumber: 7,
+    cacheHit: false,
+  });
+  const parsed = JSON.parse(result.content[0].text);
+  assert.equal(parsed.featureCount, 1);
+  assert.equal(parsed.features[0].holeNumber, 7);
+});
+
+test("holeGeometryToolResult enforces 64 KB cap and prioritizes core golf layers", () => {
+  const largePoints = (count: number, offset: number) =>
+    Array.from({ length: count }, (_, idx) => ({
+      latitude: 36.56 + offset * 0.001 + idx * 0.00001,
+      longitude: -121.95 - idx * 0.00001,
+    }));
+
+  // Create ~120 KB of geometry across low-priority and high-priority layers.
+  const gpsItems = [
+    ...Array.from({ length: 10 }, (_, i) => ({
+      holeId: 501,
+      gpsType: "CartPath",
+      name: `cart-${i}`,
+      shapes: [largePoints(180, i)],
+    })),
+    {
+      holeId: 501,
+      gpsType: "Water",
+      shapes: [largePoints(120, 20)],
+    },
+    {
+      holeId: 501,
+      gpsType: "Bunker",
+      shapes: [largePoints(120, 21)],
+    },
+    {
+      holeId: 501,
+      gpsType: "Fairway",
+      shapes: [largePoints(120, 22)],
+    },
+    {
+      holeId: 501,
+      gpsType: "Tee",
+      shapes: [largePoints(120, 23)],
+    },
+    {
+      holeId: 501,
+      gpsType: "Green",
+      shapes: [largePoints(120, 24)],
+    },
+  ];
+  const payload = {
+    publicId: "big-hole",
+    holes: [{ holeId: 501, holeNumber: 18 }],
+    gpsItems,
+  };
+
+  const result = holeGeometryToolResult(payload, {
+    publicId: "big-hole",
+    holeNumber: 18,
+    cacheHit: false,
+  });
+  const text = result.content[0].text;
+  assert.ok(
+    Buffer.byteLength(text, "utf8") <= MAX_HOLE_GEOMETRY_BYTES,
+    `expected <= ${MAX_HOLE_GEOMETRY_BYTES} bytes, got ${Buffer.byteLength(text, "utf8")}`,
+  );
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.truncated, true);
+  assert.ok(parsed.omittedFeatureCount > 0);
+  assert.equal(parsed.featureCount + parsed.omittedFeatureCount, gpsItems.length);
+  assert.match(parsed.truncationNote, /gpsTypes/);
+  // Highest-priority layers must appear first in the truncated output.
+  assert.deepEqual(
+    parsed.features.slice(0, 5).map((f: { gpsType: string }) => f.gpsType),
+    ["Green", "Tee", "Fairway", "Bunker", "Water"],
+  );
 });

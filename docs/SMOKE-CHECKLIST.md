@@ -68,7 +68,7 @@ capability. `serverInfo.version` must match the version in `package.json`; an
 older version means the deployment is stale and is still serving retired tool
 descriptions.
 
-## 4. `tools/list` returns all five tools
+## 4. `tools/list` returns all six tools
 
 ```bash
 curl -sS https://mcp.golfintelligence.com/mcp \
@@ -80,7 +80,7 @@ curl -sS https://mcp.golfintelligence.com/mcp \
 ```
 
 Expect `search_course_groups`, `get_course_group_scorecard`,
-`get_course_group_gps`, `get_course_group_detail`, and
+`get_course_group_gps`, `get_hole_geometry`, `get_course_group_detail`, and
 `get_green_slope_image`, each with `readOnlyHint: true`.
 
 An incomplete credential pair must fail fast: sending only `X-GI-Client-ID`
