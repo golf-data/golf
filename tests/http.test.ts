@@ -251,7 +251,7 @@ test("OAuth discovery, PKCE, refresh, and account-bound tool calls work", async 
     const rejectedRegistration = await fetch(`${baseUrl}/oauth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ redirect_uris: ["https://evil.example/callback"] }),
+      body: JSON.stringify({ redirect_uris: ["http://evil.example/callback"] }),
     });
     assert.equal(rejectedRegistration.status, 400);
     const acceptedRegistration = await fetch(`${baseUrl}/oauth/register`, {
@@ -679,7 +679,7 @@ test("MCP server card is served at /.well-known/mcp/server-card.json with valid 
   }
 });
 
-test("OAuth dynamic registration allows Claude and loopback redirects and rejects other hosts", async () => {
+test("OAuth dynamic registration allows HTTPS and loopback redirects and rejects unsafe URIs", async () => {
   const app = createHttpApp({ env: { OAUTH_ENCRYPTION_KEY } });
   const httpServer = await new Promise<ReturnType<typeof app.listen>>(
     (resolve) => {
@@ -691,6 +691,8 @@ test("OAuth dynamic registration allows Claude and loopback redirects and reject
 
   try {
     const allowed = [
+      "https://app.example.com/oauth/callback",
+      "https://cursor.com/api/mcp/callback",
       "https://claude.ai/api/mcp/auth_callback",
       "https://claude.com/api/mcp/auth_callback",
       "http://localhost:8787/callback",
@@ -726,21 +728,19 @@ test("OAuth dynamic registration allows Claude and loopback redirects and reject
     }
 
     const rejected = [
-      "https://evil.example/callback",
-      "https://claude.ai/other/path",
+      "http://evil.example/callback",
       "http://claude.ai/api/mcp/auth_callback",
-      "https://claude.ai:8443/api/mcp/auth_callback",
-      "https://claude.com/api/mcp/other",
       "http://localhost.evil.com/callback",
       "http://localhost.evil.com:8787/callback",
       "http://evil-localhost:8787/callback",
       "http://127.0.0.1.evil.com/callback",
-      "https://localhost:8080/callback",
-      "https://localhost:8787/callback",
-      "https://[::1]:8787/callback",
+      "https://user:pass@app.example.com/callback",
       "http://user:pass@localhost:8080/callback",
       "http://user:pass@[::1]:8787/callback",
-      "https://chatgpt.com/other",
+      "javascript:alert(1)",
+      "data:text/html,hi",
+      "ftp://example.com/callback",
+      "not-a-url",
     ];
     for (const redirectUri of rejected) {
       const response = await fetch(`${baseUrl}/oauth/register`, {
@@ -756,8 +756,12 @@ test("OAuth dynamic registration allows Claude and loopback redirects and reject
         400,
         `expected ${redirectUri} to be rejected`,
       );
-      const body = (await response.json()) as { error: string };
+      const body = (await response.json()) as {
+        error: string;
+        error_description: string;
+      };
       assert.equal(body.error, "invalid_redirect_uri");
+      assert.match(body.error_description, /https:\/\/.*loopback/i);
     }
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -930,7 +934,7 @@ test("OAuth offline_access scope issues refresh tokens and supports refresh flow
   }
 });
 
-test("OAuth full loopback flow works with http://localhost:8787/callback", async () => {
+test("OAuth end-to-end flow works for generic HTTPS and loopback callback URIs", async () => {
   const fetchMock: typeof fetch = async (input) => {
     if (String(input) === AUTH_URL) {
       return Response.json({ access_token: "gi-api-token", expires_in: 3600 });
@@ -949,81 +953,98 @@ test("OAuth full loopback flow works with http://localhost:8787/callback", async
   );
   const { port } = httpServer.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
-  const redirectUri = "http://localhost:8787/callback";
   const verifier = "loopback-pkce-verifier-abcdefghijklmnopqrstuvwxyz-0123456";
   const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const cases = [
+    {
+      redirectUri: "https://app.example.com/oauth/callback",
+      expectedOrigin: "https://app.example.com",
+    },
+    {
+      redirectUri: "http://localhost:8787/callback",
+      expectedOrigin: "http://localhost:8787",
+    },
+    {
+      redirectUri: "http://[::1]:8787/callback",
+      expectedOrigin: "http://[::1]:8787",
+    },
+  ];
 
   try {
-    const reg = await fetch(`${baseUrl}/oauth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        redirect_uris: [redirectUri],
-        token_endpoint_auth_method: "none",
-      }),
-    });
-    assert.equal(reg.status, 201);
-    const { client_id: clientId } = (await reg.json()) as { client_id: string };
+    for (const { redirectUri, expectedOrigin } of cases) {
+      const reg = await fetch(`${baseUrl}/oauth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+        }),
+      });
+      assert.equal(reg.status, 201);
+      const { client_id: clientId } = (await reg.json()) as {
+        client_id: string;
+      };
 
-    const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
-    authorizeUrl.search = new URLSearchParams({
-      response_type: "code",
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      resource: "https://mcp.golfintelligence.com/mcp",
-      scope: "golf:read",
-      state: "loopback-state",
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-    }).toString();
-    const authorizePage = await fetch(authorizeUrl);
-    assert.equal(authorizePage.status, 200);
-    assert.equal(
-      authorizePage.headers.get("content-security-policy"),
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://localhost:8787; frame-ancestors 'none'; base-uri 'none'",
-    );
-    const html = await authorizePage.text();
-    const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
-      html,
-    )?.[1];
-    assert.ok(requestToken);
-
-    const consent = await fetch(`${baseUrl}/oauth/authorize`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        authorization_request: requestToken,
-        gi_client_id: "loopback-user",
-        gi_active_token: "loopback-active-token",
-      }),
-      redirect: "manual",
-    });
-    assert.equal(consent.status, 302);
-    const callback = new URL(consent.headers.get("location")!);
-    assert.equal(callback.origin + callback.pathname, redirectUri);
-    assert.equal(callback.searchParams.get("state"), "loopback-state");
-    const code = callback.searchParams.get("code");
-    assert.ok(code);
-
-    const tokenResp = await fetch(`${baseUrl}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
+      const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
+      authorizeUrl.search = new URLSearchParams({
+        response_type: "code",
         client_id: clientId,
         redirect_uri: redirectUri,
         resource: "https://mcp.golfintelligence.com/mcp",
-        code,
-        code_verifier: verifier,
-      }),
-    });
-    assert.equal(tokenResp.status, 200);
-    const tokens = (await tokenResp.json()) as {
-      access_token: string;
-      token_type: string;
-    };
-    assert.equal(tokens.token_type, "Bearer");
-    assert.ok(tokens.access_token);
+        scope: "golf:read",
+        state: "flow-state",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString();
+      const authorizePage = await fetch(authorizeUrl);
+      assert.equal(authorizePage.status, 200);
+      assert.equal(
+        authorizePage.headers.get("content-security-policy"),
+        `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${expectedOrigin}; frame-ancestors 'none'; base-uri 'none'`,
+      );
+      const html = await authorizePage.text();
+      const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
+        html,
+      )?.[1];
+      assert.ok(requestToken);
+
+      const consent = await fetch(`${baseUrl}/oauth/authorize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          authorization_request: requestToken,
+          gi_client_id: "flow-user",
+          gi_active_token: "flow-active-token",
+        }),
+        redirect: "manual",
+      });
+      assert.equal(consent.status, 302);
+      const callback = new URL(consent.headers.get("location")!);
+      assert.equal(callback.origin + callback.pathname, redirectUri);
+      assert.equal(callback.searchParams.get("state"), "flow-state");
+      const code = callback.searchParams.get("code");
+      assert.ok(code);
+
+      const tokenResp = await fetch(`${baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          resource: "https://mcp.golfintelligence.com/mcp",
+          code,
+          code_verifier: verifier,
+        }),
+      });
+      assert.equal(tokenResp.status, 200);
+      const tokens = (await tokenResp.json()) as {
+        access_token: string;
+        token_type: string;
+      };
+      assert.equal(tokens.token_type, "Bearer");
+      assert.ok(tokens.access_token);
+    }
   } finally {
     await new Promise<void>((resolve, reject) => {
       httpServer.close((error?: Error) => (error ? reject(error) : resolve()));

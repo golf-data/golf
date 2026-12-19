@@ -57913,9 +57913,13 @@ var OAuthService = class {
     if (redirectUris.length === 0 || redirectUris.some(
       (value) => typeof value !== "string" || !isAllowedDynamicRedirectUri(value)
     )) {
+      console.warn(
+        "OAuth dynamic registration rejected redirect_uris:",
+        JSON.stringify(redirectUris)
+      );
       throw new OAuthError(
         "invalid_redirect_uri",
-        "Dynamic registration is limited to approved ChatGPT, Claude, and loopback callback URLs."
+        "Dynamic registration requires https:// or http:// loopback (localhost, 127.0.0.1, [::1]) callback URLs."
       );
     }
     if (input.token_endpoint_auth_method !== void 0 && input.token_endpoint_auth_method !== "none") {
@@ -58318,16 +58322,7 @@ function isAllowedDynamicRedirectUri(value) {
   try {
     const url2 = new URL(value);
     if (url2.username || url2.password) return false;
-    if (url2.protocol === "https:" && url2.port === "" && url2.hostname === "chatgpt.com" && (url2.pathname.startsWith("/connector/oauth/") || url2.pathname === "/connector_platform_oauth_redirect")) {
-      return true;
-    }
-    if (url2.protocol === "https:" && url2.port === "" && (url2.hostname === "claude.ai" || url2.hostname === "claude.com") && url2.pathname === "/api/mcp/auth_callback") {
-      return true;
-    }
-    if (isLoopbackRedirectUrl(url2)) {
-      return true;
-    }
-    return false;
+    return url2.protocol === "https:" && Boolean(url2.hostname) || isLoopbackRedirectUrl(url2);
   } catch {
     return false;
   }
