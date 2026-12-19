@@ -291,6 +291,22 @@ test("OAuth discovery, PKCE, refresh, and account-bound tool calls work", async 
     assert.equal(invalidAuthorizePage.status, 400);
     assert.ok(!invalidAuthorizePage.headers.get("content-security-policy")?.includes("evil.example"));
     const html = await authorizePage.text();
+    assert.match(
+      html,
+      /href="https:\/\/console\.golfintelligence\.com"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/,
+    );
+    assert.match(
+      html,
+      /href="https:\/\/golfintelligence\.com\/#pricing"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>New to Golf Intelligence\? Start with \$49\/mo Tester \(100 credits\)<\/a>/,
+    );
+    assert.match(html, /search_course_groups/);
+    assert.match(html, /Scorecard \(1 credit\)/);
+    assert.match(html, /GPS \(2 credits\)/);
+    assert.match(html, /Detail \(3 credits\)/);
+    assert.match(html, /Green Slope Image \(5 credits\)/);
+    assert.match(html, /not a login or verification code/i);
+    assert.match(html, /name="gi_client_id"/);
+    assert.match(html, /name="gi_active_token"/);
     const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
       html,
     )?.[1];
@@ -1044,6 +1060,152 @@ test("OAuth end-to-end flow works for generic HTTPS and loopback callback URIs",
       };
       assert.equal(tokens.token_type, "Bearer");
       assert.ok(tokens.access_token);
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error?: Error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("OAuth authorize POST and tool calls return actionable credential and credit errors", async () => {
+  let mode: "auth_fail" | "credits_402" | "credits_body" = "auth_fail";
+  const fetchMock: typeof fetch = async (input) => {
+    if (String(input) === AUTH_URL) {
+      if (mode === "auth_fail") {
+        return new Response(JSON.stringify({ error: "invalid_client" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({ access_token: "gi-api-token", expires_in: 3600 });
+    }
+    if (mode === "credits_402") {
+      return new Response(JSON.stringify({ error: "payment_required" }), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ message: "Insufficient credits remaining" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const app = createHttpApp({
+    env: { OAUTH_ENCRYPTION_KEY },
+    clientFactory: (credentials) =>
+      new GolfIntelligenceClient(credentials, fetchMock),
+  });
+  const httpServer = await new Promise<ReturnType<typeof app.listen>>(
+    (resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    },
+  );
+  const { port } = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const redirectUri = "https://app.example.com/oauth/callback";
+  const verifier = "error-test-pkce-verifier-abcdefghijklmnopqrstuvwxyz-01234";
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+  try {
+    const reg = await fetch(`${baseUrl}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const { client_id: clientId } = (await reg.json()) as { client_id: string };
+
+    const authorizeUrl = new URL(`${baseUrl}/oauth/authorize`);
+    authorizeUrl.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      resource: "https://mcp.golfintelligence.com/mcp",
+      scope: "golf:read",
+      state: "err-state",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const authorizePage = await fetch(authorizeUrl);
+    assert.equal(authorizePage.status, 200);
+    const html = await authorizePage.text();
+    const requestToken = /name="authorization_request" value="([^"]+)"/.exec(
+      html,
+    )?.[1];
+    assert.ok(requestToken);
+
+    const failedConsent = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        authorization_request: requestToken,
+        gi_client_id: "bad-client",
+        gi_active_token: "login-code",
+      }),
+      redirect: "manual",
+    });
+    assert.equal(failedConsent.status, 302);
+    const errCallback = new URL(failedConsent.headers.get("location")!);
+    assert.equal(errCallback.searchParams.get("error"), "access_denied");
+    const errDescription = errCallback.searchParams.get("error_description") ?? "";
+    assert.match(errDescription, /https:\/\/console\.golfintelligence\.com/);
+    assert.match(errDescription, /Active Token, not a login or verification code/i);
+
+    const client = new Client({ name: "error-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${baseUrl}/mcp`),
+      {
+        requestInit: {
+          headers: {
+            [CLIENT_ID_HEADER]: "test-client",
+            [ACTIVE_TOKEN_HEADER]: "test-token",
+          },
+        },
+      },
+    );
+    try {
+      await client.connect(transport);
+      const authErr = await client.callTool({
+        name: "search_course_groups",
+        arguments: { keywords: "Pebble Beach" },
+      });
+      assert.equal(authErr.isError, true);
+      assert.match(
+        JSON.stringify(authErr.content),
+        /https:\/\/console\.golfintelligence\.com/,
+      );
+      assert.match(
+        JSON.stringify(authErr.content),
+        /Active Token, not a login or verification code/i,
+      );
+
+      mode = "credits_402";
+      const credit402 = await client.callTool({
+        name: "get_course_group_scorecard",
+        arguments: { PublicId: "course", confirm_spend: true },
+      });
+      assert.equal(credit402.isError, true);
+      assert.match(
+        JSON.stringify(credit402.content),
+        /insufficient credits.*https:\/\/console\.golfintelligence\.com/i,
+      );
+
+      mode = "credits_body";
+      const creditBody = await client.callTool({
+        name: "get_course_group_scorecard",
+        arguments: { PublicId: "course", confirm_spend: true },
+      });
+      assert.equal(creditBody.isError, true);
+      assert.match(
+        JSON.stringify(creditBody.content),
+        /insufficient credits.*https:\/\/console\.golfintelligence\.com/i,
+      );
+    } finally {
+      await client.close();
     }
   } finally {
     await new Promise<void>((resolve, reject) => {

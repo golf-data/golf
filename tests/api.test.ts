@@ -84,3 +84,28 @@ test("paid calls require explicit spend confirmation", () => {
     requireSpendConfirmation(true, 3, "get_course_group_detail"),
   );
 });
+
+test("invalid credentials and insufficient credits return actionable errors", async () => {
+  const authFailClient = new GolfIntelligenceClient(
+    { clientId: "bad-id", activeToken: "bad-token" },
+    async () => jsonResponse({ error: "unauthorized" }, 401),
+  );
+  await assert.rejects(
+    () => authFailClient.request("POST", "/courses/searchCourseGroups"),
+    /https:\/\/console\.golfintelligence\.com.*Active Token, not a login or verification code/i,
+  );
+
+  const zeroCreditClient = new GolfIntelligenceClient(
+    { clientId: "client-id", activeToken: "active-token" },
+    async (input) => {
+      if (String(input) === AUTH_URL) {
+        return jsonResponse({ access_token: "token", expires_in: 3600 });
+      }
+      return jsonResponse({ message: "0 credits available" }, 403);
+    },
+  );
+  await assert.rejects(
+    () => zeroCreditClient.request("GET", "/courses/getCourseGroupScorecard"),
+    /insufficient credits\. Reload credits at https:\/\/console\.golfintelligence\.com/i,
+  );
+});
