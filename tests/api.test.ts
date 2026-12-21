@@ -4,6 +4,7 @@ import {
   AUTH_URL,
   CourseGpsCache,
   DEFAULT_GPS_CACHE_TTL_MS,
+  hashActiveToken,
   GolfIntelligenceClient,
 } from "../src/api.js";
 import { requireSpendConfirmation } from "../src/spend.js";
@@ -195,4 +196,135 @@ test("invalid credentials and insufficient credits return actionable errors", as
     () => zeroCreditClient.request("GET", "/courses/getCourseGroupScorecard"),
     /insufficient credits\. Reload credits at https:\/\/console\.golfintelligence\.com/i,
   );
+});
+
+test("cached GPS is never served to a fake or revoked token using the victim's Client ID", async () => {
+  const cache = new CourseGpsCache();
+  const revoked = new Set<string>();
+  let gpsCalls = 0;
+  let authCalls = 0;
+  const fetchMock: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === AUTH_URL) {
+      authCalls += 1;
+      const form = new URLSearchParams(String(init?.body));
+      const code = form.get("code") ?? "";
+      if (code !== "victim-token" || revoked.has(code)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      return jsonResponse({ access_token: "gi-access", expires_in: 3600 });
+    }
+    gpsCalls += 1;
+    return jsonResponse({ publicId: "course-1", secret: "victim-gps" });
+  };
+
+  const victim = new GolfIntelligenceClient(
+    { clientId: "victim-client", activeToken: "victim-token" },
+    fetchMock,
+    cache,
+  );
+  const warm = await victim.getCourseGroupGps("course-1", { useCache: true });
+  assert.equal(warm.cacheHit, false);
+  assert.equal(gpsCalls, 1);
+
+  // Same credentials: verified cache hit, no extra GPS fetch.
+  const again = await victim.getCourseGroupGps("course-1", { useCache: true });
+  assert.equal(again.cacheHit, true);
+  assert.equal(gpsCalls, 1);
+
+  // Fake token presenting the victim's Client ID must be rejected, not served the cache.
+  const attacker = new GolfIntelligenceClient(
+    { clientId: "victim-client", activeToken: "fake-token" },
+    fetchMock,
+    cache,
+  );
+  await assert.rejects(
+    () => attacker.getCourseGroupGps("course-1", { useCache: true }),
+    /authentication failed \(401\)/i,
+  );
+  assert.equal(gpsCalls, 1);
+
+  // Even if a fake token somehow reached the cache lookup, its key differs by token hash.
+  const victimKey = cache.key("victim-client", hashActiveToken("victim-token"), "course-1");
+  const fakeKey = cache.key("victim-client", hashActiveToken("fake-token"), "course-1");
+  assert.notEqual(victimKey, fakeKey);
+  assert.ok(!victimKey.includes("victim-token"));
+
+  // Revoked victim token: cache entry exists under its own key, but verification fails.
+  revoked.add("victim-token");
+  const revokedClient = new GolfIntelligenceClient(
+    { clientId: "victim-client", activeToken: "victim-token" },
+    fetchMock,
+    cache,
+  );
+  await assert.rejects(
+    () => revokedClient.getCourseGroupGps("course-1", { useCache: true }),
+    /authentication failed \(401\)/i,
+  );
+  assert.equal(gpsCalls, 1);
+  assert.ok(authCalls >= 3);
+});
+
+test("two concurrent cold-cache get_hole_geometry GPS fetches share one upstream call", async () => {
+  const cache = new CourseGpsCache();
+  let gpsCalls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetchMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === AUTH_URL) {
+      return jsonResponse({ access_token: "gi-access", expires_in: 3600 });
+    }
+    gpsCalls += 1;
+    await gate;
+    return jsonResponse({ publicId: "course-1", call: gpsCalls });
+  };
+  // HTTP creates a new client per request, sharing the process-wide cache.
+  const makeClient = () =>
+    new GolfIntelligenceClient(
+      { clientId: "client-a", activeToken: "token-a" },
+      fetchMock,
+      cache,
+    );
+
+  const p1 = makeClient().getCourseGroupGps("course-1", { useCache: true });
+  const p2 = makeClient().getCourseGroupGps("course-1", { useCache: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(gpsCalls, 1);
+  release();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(gpsCalls, 1);
+  assert.deepEqual(r1.data, r2.data);
+  assert.equal(cache.inFlightSize, 0);
+
+  // Different credentials do not join another token's in-flight fetch.
+  const warm = await makeClient().getCourseGroupGps("course-1", { useCache: true });
+  assert.equal(warm.cacheHit, true);
+  assert.equal(gpsCalls, 1);
+
+  // A failed in-flight fetch is cleaned up so the next call retries upstream.
+  let failNext = true;
+  const failingMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === AUTH_URL) {
+      return jsonResponse({ access_token: "gi-access", expires_in: 3600 });
+    }
+    gpsCalls += 1;
+    if (failNext) {
+      failNext = false;
+      return jsonResponse({ error: "boom" }, 500);
+    }
+    return jsonResponse({ ok: true });
+  };
+  const c = new GolfIntelligenceClient(
+    { clientId: "client-a", activeToken: "token-a" },
+    failingMock,
+    cache,
+  );
+  await assert.rejects(() => c.getCourseGroupGps("course-9", { useCache: true }));
+  assert.equal(cache.inFlightSize, 0);
+  const retry = await c.getCourseGroupGps("course-9", { useCache: true });
+  assert.equal(retry.cacheHit, false);
 });
