@@ -149,10 +149,26 @@ test("holeGeometryToolResult decodes base64-gzipped data, filters gpsTypes case-
     cacheHit: false,
   });
   const parsed = JSON.parse(result.content[0].text);
-  assert.equal(parsed.matchedHoles.length, 2);
-  assert.equal(parsed.featureCount, 2);
-  assert.deepEqual(parsed.countsByType, { Green: 2 });
-  assert.deepEqual(parsed.features[0].shapes, [[{ lat: 33.501235, lng: -82.021235 }]]);
+  // Ambiguous holeNumber on a multi-course group: list matches, never mix polygons.
+  assert.equal(parsed.ambiguous, true);
+  assert.equal(parsed.features, undefined);
+  assert.deepEqual(
+    parsed.matchingHoles.map((h: { holeId: number }) => h.holeId),
+    [201, 301],
+  );
+  assert.match(parsed.message, /holeId/);
+
+  // Exact holeId still returns only that hole's features.
+  const byId = holeGeometryToolResult(payload, {
+    publicId: "multi-course",
+    holeId: 301,
+    gpsTypes: ["GREEN"],
+    cacheHit: false,
+  });
+  const parsedById = JSON.parse(byId.content[0].text);
+  assert.equal(parsedById.featureCount, 1);
+  assert.deepEqual(parsedById.countsByType, { Green: 1 });
+  assert.deepEqual(parsedById.features[0].shapes, [[{ lat: 33.503235, lng: -82.023235 }]]);
 
   assert.throws(
     () =>
@@ -249,4 +265,80 @@ test("holeGeometryToolResult enforces 64 KB cap and prioritizes core golf layers
     parsed.features.slice(0, 5).map((f: { gpsType: string }) => f.gpsType),
     ["Green", "Tee", "Fairway", "Bunker", "Water"],
   );
+});
+
+test("get_hole_geometry holeNumber: 1 on a multi-nine group returns disambiguation list without mixing polygons", () => {
+  const payload = {
+    publicId: "three-nines",
+    name: "Three Nines Club",
+    holes: [
+      { holeId: 901, holeNumber: 1, holeName: "Lake 1" },
+      { holeId: 911, holeNumber: 1, holeName: "Pines 1" },
+      { holeId: 921, holeNumber: 1, holeName: "Oaks 1" },
+      { holeId: 902, holeNumber: 2, holeName: "Lake 2" },
+    ],
+    layouts: [
+      { layoutId: 1, layoutName: "Lake", holes: [{ holeId: 901 }, { holeId: 902 }] },
+      { layoutId: 2, layoutName: "Pines", holes: [{ holeId: 911 }] },
+      { layoutId: 3, layoutName: "Oaks", holes: [{ holeId: 921 }] },
+    ],
+    gpsItems: [
+      { holeId: 901, gpsType: "Green", shapes: [[{ latitude: 1.1, longitude: 2.1 }]] },
+      { holeId: 911, gpsType: "Green", shapes: [[{ latitude: 1.2, longitude: 2.2 }]] },
+      { holeId: 921, gpsType: "Green", shapes: [[{ latitude: 1.3, longitude: 2.3 }]] },
+      { holeId: 902, gpsType: "Green", shapes: [[{ latitude: 1.4, longitude: 2.4 }]] },
+    ],
+  };
+
+  const ambiguous = JSON.parse(
+    holeGeometryToolResult(payload, {
+      publicId: "three-nines",
+      holeNumber: 1,
+      cacheHit: false,
+    }).content[0].text,
+  );
+  assert.equal(ambiguous.ambiguous, true);
+  assert.equal(ambiguous.holeNumber, 1);
+  assert.equal(ambiguous.features, undefined);
+  assert.equal(ambiguous.featureCount, undefined);
+  assert.deepEqual(ambiguous.matchingHoles, [
+    { holeId: 901, holeNumber: 1, holeName: "Lake 1", courseName: "Lake" },
+    { holeId: 911, holeNumber: 1, holeName: "Pines 1", courseName: "Pines" },
+    { holeId: 921, holeNumber: 1, holeName: "Oaks 1", courseName: "Oaks" },
+  ]);
+  assert.match(ambiguous.message, /Re-call get_hole_geometry with the exact holeId/);
+  assert.doesNotMatch(JSON.stringify(ambiguous), /shapes/);
+
+  // Single-match holeNumber still works.
+  const single = JSON.parse(
+    holeGeometryToolResult(payload, {
+      publicId: "three-nines",
+      holeNumber: 2,
+      cacheHit: true,
+    }).content[0].text,
+  );
+  assert.equal(single.ambiguous, undefined);
+  assert.equal(single.hole.holeId, 902);
+  assert.equal(single.featureCount, 1);
+
+  // Exact holeId picks exactly one of the ambiguous holes.
+  const exact = JSON.parse(
+    holeGeometryToolResult(payload, {
+      publicId: "three-nines",
+      holeId: 911,
+      cacheHit: true,
+    }).content[0].text,
+  );
+  assert.equal(exact.featureCount, 1);
+  assert.deepEqual(exact.features[0].shapes, [[{ latitude: 1.2, longitude: 2.2 }]]);
+
+  // Without a holes metadata array, distinct item holeIds for the same holeNumber are still disambiguated.
+  const noMeta = JSON.parse(
+    holeGeometryToolResult(
+      { publicId: "nm", gpsItems: payload.gpsItems.map((i, idx) => ({ ...i, holeNumber: idx < 3 ? 1 : 2 })) },
+      { publicId: "nm", holeNumber: 1, cacheHit: false },
+    ).content[0].text,
+  );
+  assert.equal(noMeta.ambiguous, true);
+  assert.deepEqual(noMeta.matchingHoles.map((h: { holeId: number }) => h.holeId), [901, 911, 921]);
 });

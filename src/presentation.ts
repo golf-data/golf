@@ -143,6 +143,70 @@ export type HoleGeometryResult = {
   truncationNote?: string;
 };
 
+const HOLE_NAME_KEYS = ["courseName", "layoutName", "nineName"];
+
+/** Best-effort course/nine name for a hole, from the hole record, layouts, or courses. */
+function courseNameForHole(
+  payload: RecordValue,
+  hole: RecordValue | undefined,
+  holeIdKey: string | undefined,
+): string | undefined {
+  if (hole) {
+    for (const key of HOLE_NAME_KEYS) {
+      const v = hole[key];
+      if (typeof v === "string" && v.trim()) return v;
+    }
+  }
+  if (holeIdKey === undefined) return undefined;
+  if (Array.isArray(payload.layouts)) {
+    for (const layout of payload.layouts.filter(record)) {
+      const ids = Array.isArray(layout.holes)
+        ? layout.holes.filter(record).map((h) => normalizeIdKey(h.holeId))
+        : [];
+      if (
+        ids.includes(holeIdKey) &&
+        typeof layout.layoutName === "string" &&
+        layout.layoutName.trim()
+      ) {
+        return layout.layoutName;
+      }
+    }
+  }
+  if (Array.isArray(payload.courses)) {
+    for (const course of payload.courses.filter(record)) {
+      const tees = Array.isArray(course.tees) ? course.tees.filter(record) : [];
+      const hasHole = tees.some(
+        (tee) =>
+          Array.isArray(tee.holes) &&
+          tee.holes
+            .filter(record)
+            .some((h) => normalizeIdKey(h.holeId) === holeIdKey),
+      );
+      const courseHoleIds = Array.isArray(course.holes)
+        ? course.holes.filter(record).map((h) => normalizeIdKey(h.holeId))
+        : [];
+      if (
+        (hasHole || courseHoleIds.includes(holeIdKey)) &&
+        typeof course.name === "string" &&
+        course.name.trim()
+      ) {
+        return course.name;
+      }
+    }
+  }
+  return undefined;
+}
+
+export type HoleGeometryAmbiguityResult = {
+  publicId: string;
+  courseGroupName?: string;
+  ambiguous: true;
+  holeNumber: number;
+  cacheHit: boolean;
+  message: string;
+  matchingHoles: RecordValue[];
+};
+
 export function holeGeometryToolResult(
   value: unknown,
   options: HoleGeometryOptions,
@@ -171,6 +235,90 @@ export function holeGeometryToolResult(
       : holeRecords.filter((h) =>
           matchesNumericId(h.holeNumber, options.holeNumber!),
         );
+
+  const courseGroupNameOf = (): string | undefined =>
+    typeof payload.name === "string" && payload.name
+      ? payload.name
+      : typeof payload.courseGroupName === "string" && payload.courseGroupName
+        ? payload.courseGroupName
+        : undefined;
+
+  // holeNumber lookups on multi-nine / multi-course groups can match several holes.
+  // Never merge their features: return the matching holeIds and ask for an exact holeId.
+  if (options.holeId === undefined && options.holeNumber !== undefined) {
+    type Candidate = { key: string; hole?: RecordValue; holeNumber?: unknown };
+    const candidates = new Map<string, Candidate>();
+    for (const hole of matchedRawHoles) {
+      const key = normalizeIdKey(hole.holeId);
+      if (key !== undefined && !candidates.has(key)) {
+        candidates.set(key, { key, hole, holeNumber: hole.holeNumber });
+      }
+    }
+    if (matchedRawHoles.length === 0) {
+      for (const item of allItems) {
+        if (!matchesNumericId(item.holeNumber, options.holeNumber)) continue;
+        const key = normalizeIdKey(item.holeId);
+        if (key !== undefined && !candidates.has(key)) {
+          candidates.set(key, { key, holeNumber: item.holeNumber });
+        }
+      }
+    }
+    // Several hole records share this holeNumber but cannot be told apart by holeId:
+    // still refuse to merge their features.
+    const ambiguousWithoutIds =
+      matchedRawHoles.length > 1 && candidates.size <= 1;
+    if (candidates.size > 1 || ambiguousWithoutIds) {
+      const candidateList: Candidate[] = ambiguousWithoutIds
+        ? matchedRawHoles.map((hole, idx) => ({
+            key: normalizeIdKey(hole.holeId) ?? `unknown-${idx}`,
+            hole,
+            holeNumber: hole.holeNumber,
+          }))
+        : [...candidates.values()];
+      const matchingHoles = candidateList.map((c) => {
+        const rawId = c.hole?.holeId;
+        const entry: RecordValue = {
+          holeId:
+            typeof rawId === "number" || typeof rawId === "string"
+              ? rawId
+              : Number.isFinite(Number(c.key))
+                ? Number(c.key)
+                : c.key,
+          holeNumber:
+            typeof c.holeNumber === "number" || typeof c.holeNumber === "string"
+              ? typeof c.holeNumber === "string" &&
+                Number.isFinite(Number(c.holeNumber))
+                ? Number(c.holeNumber)
+                : c.holeNumber
+              : options.holeNumber,
+        };
+        if (c.hole && typeof c.hole.holeName === "string" && c.hole.holeName) {
+          entry.holeName = c.hole.holeName;
+        }
+        const courseName = courseNameForHole(payload, c.hole, c.key);
+        if (courseName) entry.courseName = courseName;
+        return entry;
+      });
+      const courseGroupName = courseGroupNameOf();
+      const ambiguity: HoleGeometryAmbiguityResult = {
+        publicId:
+          typeof payload.publicId === "string" && payload.publicId
+            ? payload.publicId
+            : options.publicId,
+        ...(courseGroupName ? { courseGroupName } : {}),
+        ambiguous: true,
+        holeNumber: options.holeNumber,
+        cacheHit: options.cacheHit,
+        message: `holeNumber ${options.holeNumber} matches ${matchingHoles.length} holes in this course group. No geometry is returned to avoid mixing holes. Re-call get_hole_geometry with the exact holeId from matchingHoles.`,
+        matchingHoles,
+      };
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify(ambiguity) },
+        ],
+      };
+    }
+  }
 
   const resolvedHoleIdKeys = new Set<string>();
   for (const hole of matchedRawHoles) {
@@ -223,12 +371,7 @@ export function holeGeometryToolResult(
       ? { holeNumber: options.holeNumber }
       : {}),
   };
-  const courseGroupName =
-    typeof payload.name === "string" && payload.name
-      ? payload.name
-      : typeof payload.courseGroupName === "string" && payload.courseGroupName
-        ? payload.courseGroupName
-        : undefined;
+  const courseGroupName = courseGroupNameOf();
 
   const baseResult: HoleGeometryResult = {
     publicId:

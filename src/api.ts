@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const API_BASE_URL = "https://api.golfintelligence.com";
 export const AUTH_URL = `${API_BASE_URL}/auth/authenticateToken`;
 export const DEFAULT_GPS_CACHE_TTL_MS = 20 * 60 * 1_000;
@@ -9,6 +11,11 @@ export type Credentials = {
   clientId: string;
   activeToken: string;
 };
+
+/** SHA-256 of the caller's Active Token; raw tokens are never stored in cache keys or logged. */
+export function hashActiveToken(activeToken: string): string {
+  return createHash("sha256").update(activeToken, "utf8").digest("hex");
+}
 
 export type CourseGpsCacheOptions = {
   ttlMs?: number;
@@ -33,16 +40,20 @@ export class CourseGpsCache {
     this.now = options.now ?? Date.now;
   }
 
-  private key(clientId: string, publicId: string): string {
-    return `${clientId}:${publicId}`;
+  private readonly inFlight = new Map<string, Promise<unknown>>();
+
+  /** Keyed by clientId + SHA-256(activeToken) + publicId so another token can never read this entry. */
+  key(clientId: string, tokenHash: string, publicId: string): string {
+    return `${clientId}:${tokenHash}:${publicId}`;
   }
 
   get(
     clientId: string,
+    tokenHash: string,
     publicId: string,
   ): { hit: true; value: unknown } | { hit: false } {
-    if (!clientId || !publicId) return { hit: false };
-    const cacheKey = this.key(clientId, publicId);
+    if (!clientId || !tokenHash || !publicId) return { hit: false };
+    const cacheKey = this.key(clientId, tokenHash, publicId);
     const entry = this.entries.get(cacheKey);
     if (!entry) return { hit: false };
     if (this.now() >= entry.expiresAt) {
@@ -52,11 +63,22 @@ export class CourseGpsCache {
     return { hit: true, value: entry.value };
   }
 
-  set(clientId: string, publicId: string, value: unknown): void {
-    if (!clientId || !publicId || this.maxEntries <= 0 || this.ttlMs <= 0) {
+  set(
+    clientId: string,
+    tokenHash: string,
+    publicId: string,
+    value: unknown,
+  ): void {
+    if (
+      !clientId ||
+      !tokenHash ||
+      !publicId ||
+      this.maxEntries <= 0 ||
+      this.ttlMs <= 0
+    ) {
       return;
     }
-    const cacheKey = this.key(clientId, publicId);
+    const cacheKey = this.key(clientId, tokenHash, publicId);
     if (this.entries.has(cacheKey)) {
       this.entries.delete(cacheKey);
     } else if (this.entries.size >= this.maxEntries) {
@@ -73,12 +95,36 @@ export class CourseGpsCache {
     });
   }
 
+  /** Returns the in-flight upstream GPS fetch for this authenticated cache key, if any. */
+  getInFlight(cacheKey: string): Promise<unknown> | undefined {
+    return this.inFlight.get(cacheKey);
+  }
+
+  /**
+   * Single-flight: concurrent cold-cache callers for the same authenticated key share one
+   * upstream fetch. The entry is removed in .finally() once the fetch settles.
+   */
+  trackInFlight(cacheKey: string, promise: Promise<unknown>): void {
+    this.inFlight.set(cacheKey, promise);
+    const cleanup = () => {
+      if (this.inFlight.get(cacheKey) === promise) {
+        this.inFlight.delete(cacheKey);
+      }
+    };
+    promise.then(cleanup, cleanup);
+  }
+
   get size(): number {
     return this.entries.size;
   }
 
+  get inFlightSize(): number {
+    return this.inFlight.size;
+  }
+
   clear(): void {
     this.entries.clear();
+    this.inFlight.clear();
   }
 
   private pruneExpired(): void {
@@ -116,18 +162,48 @@ export class GolfIntelligenceClient {
       );
     }
 
+    const tokenHash = hashActiveToken(activeToken);
+    const cacheKey = this.gpsCache.key(clientId, tokenHash, publicId);
+
     if (options.useCache) {
-      const cached = this.gpsCache.get(clientId, publicId);
+      const cached = this.gpsCache.get(clientId, tokenHash, publicId);
       if (cached.hit) {
+        // Never serve cached GPS without proving the caller's credentials are still
+        // valid with Golf Intelligence (rejects fake or revoked tokens).
+        await this.verifyCredentials();
         return { data: cached.value, cacheHit: true };
+      }
+
+      const pending = this.gpsCache.getInFlight(cacheKey);
+      if (pending) {
+        // Join the in-flight fetch started by the same credentials; it authenticates upstream.
+        const data = await pending;
+        return { data, cacheHit: false };
       }
     }
 
-    const data = await this.request("GET", "/courses/getCourseGroupGPS", {
-      query: { PublicId: publicId },
-    });
-    this.gpsCache.set(clientId, publicId, data);
+    const fetchPromise = (async () => {
+      const data = await this.request("GET", "/courses/getCourseGroupGPS", {
+        query: { PublicId: publicId },
+      });
+      this.gpsCache.set(clientId, tokenHash, publicId, data);
+      return data;
+    })();
+
+    if (options.useCache) {
+      this.gpsCache.trackInFlight(cacheKey, fetchPromise);
+    }
+    const data = await fetchPromise;
     return { data, cacheHit: false };
+  }
+
+  /**
+   * Forces a fresh Golf Intelligence authenticateToken exchange for this client's credentials.
+   * Throws the standard authentication error if the Active Token is invalid or revoked.
+   */
+  async verifyCredentials(): Promise<void> {
+    this.clearAccessToken();
+    await this.getAccessToken();
   }
 
   async request(
