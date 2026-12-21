@@ -49366,10 +49366,14 @@ var StreamableHTTPServerTransport = class {
 var import_express3 = __toESM(require_express2(), 1);
 
 // src/api.ts
+import { createHash } from "node:crypto";
 var API_BASE_URL = "https://api.golfintelligence.com";
 var AUTH_URL = `${API_BASE_URL}/auth/authenticateToken`;
 var DEFAULT_GPS_CACHE_TTL_MS = 20 * 60 * 1e3;
 var DEFAULT_GPS_CACHE_MAX_ENTRIES = 100;
+function hashActiveToken(activeToken) {
+  return createHash("sha256").update(activeToken, "utf8").digest("hex");
+}
 var CourseGpsCache = class {
   entries = /* @__PURE__ */ new Map();
   ttlMs;
@@ -49380,12 +49384,14 @@ var CourseGpsCache = class {
     this.maxEntries = options.maxEntries ?? DEFAULT_GPS_CACHE_MAX_ENTRIES;
     this.now = options.now ?? Date.now;
   }
-  key(clientId, publicId) {
-    return `${clientId}:${publicId}`;
+  inFlight = /* @__PURE__ */ new Map();
+  /** Keyed by clientId + SHA-256(activeToken) + publicId so another token can never read this entry. */
+  key(clientId, tokenHash, publicId) {
+    return `${clientId}:${tokenHash}:${publicId}`;
   }
-  get(clientId, publicId) {
-    if (!clientId || !publicId) return { hit: false };
-    const cacheKey2 = this.key(clientId, publicId);
+  get(clientId, tokenHash, publicId) {
+    if (!clientId || !tokenHash || !publicId) return { hit: false };
+    const cacheKey2 = this.key(clientId, tokenHash, publicId);
     const entry = this.entries.get(cacheKey2);
     if (!entry) return { hit: false };
     if (this.now() >= entry.expiresAt) {
@@ -49394,11 +49400,11 @@ var CourseGpsCache = class {
     }
     return { hit: true, value: entry.value };
   }
-  set(clientId, publicId, value) {
-    if (!clientId || !publicId || this.maxEntries <= 0 || this.ttlMs <= 0) {
+  set(clientId, tokenHash, publicId, value) {
+    if (!clientId || !tokenHash || !publicId || this.maxEntries <= 0 || this.ttlMs <= 0) {
       return;
     }
-    const cacheKey2 = this.key(clientId, publicId);
+    const cacheKey2 = this.key(clientId, tokenHash, publicId);
     if (this.entries.has(cacheKey2)) {
       this.entries.delete(cacheKey2);
     } else if (this.entries.size >= this.maxEntries) {
@@ -49414,11 +49420,32 @@ var CourseGpsCache = class {
       expiresAt: this.now() + this.ttlMs
     });
   }
+  /** Returns the in-flight upstream GPS fetch for this authenticated cache key, if any. */
+  getInFlight(cacheKey2) {
+    return this.inFlight.get(cacheKey2);
+  }
+  /**
+   * Single-flight: concurrent cold-cache callers for the same authenticated key share one
+   * upstream fetch. The entry is removed in .finally() once the fetch settles.
+   */
+  trackInFlight(cacheKey2, promise2) {
+    this.inFlight.set(cacheKey2, promise2);
+    const cleanup = () => {
+      if (this.inFlight.get(cacheKey2) === promise2) {
+        this.inFlight.delete(cacheKey2);
+      }
+    };
+    promise2.then(cleanup, cleanup);
+  }
   get size() {
     return this.entries.size;
   }
+  get inFlightSize() {
+    return this.inFlight.size;
+  }
   clear() {
     this.entries.clear();
+    this.inFlight.clear();
   }
   pruneExpired() {
     const current = this.now();
@@ -49450,17 +49477,40 @@ var GolfIntelligenceClient = class {
         "Configure GI_CLIENT_ID and GI_ACTIVE_TOKEN from your API Account at https://console.golfintelligence.com."
       );
     }
+    const tokenHash = hashActiveToken(activeToken);
+    const cacheKey2 = this.gpsCache.key(clientId, tokenHash, publicId);
     if (options.useCache) {
-      const cached2 = this.gpsCache.get(clientId, publicId);
+      const cached2 = this.gpsCache.get(clientId, tokenHash, publicId);
       if (cached2.hit) {
+        await this.verifyCredentials();
         return { data: cached2.value, cacheHit: true };
       }
+      const pending = this.gpsCache.getInFlight(cacheKey2);
+      if (pending) {
+        const data2 = await pending;
+        return { data: data2, cacheHit: false };
+      }
     }
-    const data = await this.request("GET", "/courses/getCourseGroupGPS", {
-      query: { PublicId: publicId }
-    });
-    this.gpsCache.set(clientId, publicId, data);
+    const fetchPromise = (async () => {
+      const data2 = await this.request("GET", "/courses/getCourseGroupGPS", {
+        query: { PublicId: publicId }
+      });
+      this.gpsCache.set(clientId, tokenHash, publicId, data2);
+      return data2;
+    })();
+    if (options.useCache) {
+      this.gpsCache.trackInFlight(cacheKey2, fetchPromise);
+    }
+    const data = await fetchPromise;
     return { data, cacheHit: false };
+  }
+  /**
+   * Forces a fresh Golf Intelligence authenticateToken exchange for this client's credentials.
+   * Throws the standard authentication error if the Active Token is invalid or revoked.
+   */
+  async verifyCredentials() {
+    this.clearAccessToken();
+    await this.getAccessToken();
   }
   async request(method, path, options = {}) {
     const url2 = new URL(path, API_BASE_URL);
@@ -57798,6 +57848,37 @@ function formatHoleMetadata(hole) {
   const picked = pick2(hole, HOLE_METADATA_COLUMNS);
   return roundCoordinates(picked);
 }
+var HOLE_NAME_KEYS = ["courseName", "layoutName", "nineName"];
+function courseNameForHole(payload, hole, holeIdKey) {
+  if (hole) {
+    for (const key of HOLE_NAME_KEYS) {
+      const v = hole[key];
+      if (typeof v === "string" && v.trim()) return v;
+    }
+  }
+  if (holeIdKey === void 0) return void 0;
+  if (Array.isArray(payload.layouts)) {
+    for (const layout of payload.layouts.filter(record2)) {
+      const ids = Array.isArray(layout.holes) ? layout.holes.filter(record2).map((h) => normalizeIdKey(h.holeId)) : [];
+      if (ids.includes(holeIdKey) && typeof layout.layoutName === "string" && layout.layoutName.trim()) {
+        return layout.layoutName;
+      }
+    }
+  }
+  if (Array.isArray(payload.courses)) {
+    for (const course of payload.courses.filter(record2)) {
+      const tees = Array.isArray(course.tees) ? course.tees.filter(record2) : [];
+      const hasHole = tees.some(
+        (tee) => Array.isArray(tee.holes) && tee.holes.filter(record2).some((h) => normalizeIdKey(h.holeId) === holeIdKey)
+      );
+      const courseHoleIds = Array.isArray(course.holes) ? course.holes.filter(record2).map((h) => normalizeIdKey(h.holeId)) : [];
+      if ((hasHole || courseHoleIds.includes(holeIdKey)) && typeof course.name === "string" && course.name.trim()) {
+        return course.name;
+      }
+    }
+  }
+  return void 0;
+}
 function holeGeometryToolResult(value, options) {
   if (options.holeNumber === void 0 && options.holeId === void 0) {
     throw new Error(
@@ -57816,6 +57897,61 @@ function holeGeometryToolResult(value, options) {
   const matchedRawHoles = options.holeId !== void 0 ? holeRecords.filter((h) => matchesNumericId(h.holeId, options.holeId)) : holeRecords.filter(
     (h) => matchesNumericId(h.holeNumber, options.holeNumber)
   );
+  const courseGroupNameOf = () => typeof payload.name === "string" && payload.name ? payload.name : typeof payload.courseGroupName === "string" && payload.courseGroupName ? payload.courseGroupName : void 0;
+  if (options.holeId === void 0 && options.holeNumber !== void 0) {
+    const candidates = /* @__PURE__ */ new Map();
+    for (const hole of matchedRawHoles) {
+      const key = normalizeIdKey(hole.holeId);
+      if (key !== void 0 && !candidates.has(key)) {
+        candidates.set(key, { key, hole, holeNumber: hole.holeNumber });
+      }
+    }
+    if (matchedRawHoles.length === 0) {
+      for (const item of allItems) {
+        if (!matchesNumericId(item.holeNumber, options.holeNumber)) continue;
+        const key = normalizeIdKey(item.holeId);
+        if (key !== void 0 && !candidates.has(key)) {
+          candidates.set(key, { key, holeNumber: item.holeNumber });
+        }
+      }
+    }
+    const ambiguousWithoutIds = matchedRawHoles.length > 1 && candidates.size <= 1;
+    if (candidates.size > 1 || ambiguousWithoutIds) {
+      const candidateList = ambiguousWithoutIds ? matchedRawHoles.map((hole, idx) => ({
+        key: normalizeIdKey(hole.holeId) ?? `unknown-${idx}`,
+        hole,
+        holeNumber: hole.holeNumber
+      })) : [...candidates.values()];
+      const matchingHoles = candidateList.map((c) => {
+        const rawId = c.hole?.holeId;
+        const entry = {
+          holeId: typeof rawId === "number" || typeof rawId === "string" ? rawId : Number.isFinite(Number(c.key)) ? Number(c.key) : c.key,
+          holeNumber: typeof c.holeNumber === "number" || typeof c.holeNumber === "string" ? typeof c.holeNumber === "string" && Number.isFinite(Number(c.holeNumber)) ? Number(c.holeNumber) : c.holeNumber : options.holeNumber
+        };
+        if (c.hole && typeof c.hole.holeName === "string" && c.hole.holeName) {
+          entry.holeName = c.hole.holeName;
+        }
+        const courseName = courseNameForHole(payload, c.hole, c.key);
+        if (courseName) entry.courseName = courseName;
+        return entry;
+      });
+      const courseGroupName2 = courseGroupNameOf();
+      const ambiguity = {
+        publicId: typeof payload.publicId === "string" && payload.publicId ? payload.publicId : options.publicId,
+        ...courseGroupName2 ? { courseGroupName: courseGroupName2 } : {},
+        ambiguous: true,
+        holeNumber: options.holeNumber,
+        cacheHit: options.cacheHit,
+        message: `holeNumber ${options.holeNumber} matches ${matchingHoles.length} holes in this course group. No geometry is returned to avoid mixing holes. Re-call get_hole_geometry with the exact holeId from matchingHoles.`,
+        matchingHoles
+      };
+      return {
+        content: [
+          { type: "text", text: JSON.stringify(ambiguity) }
+        ]
+      };
+    }
+  }
   const resolvedHoleIdKeys = /* @__PURE__ */ new Set();
   for (const hole of matchedRawHoles) {
     const key = normalizeIdKey(hole.holeId);
@@ -57860,7 +57996,7 @@ function holeGeometryToolResult(value, options) {
     ...options.holeId !== void 0 ? { holeId: options.holeId } : {},
     ...options.holeNumber !== void 0 ? { holeNumber: options.holeNumber } : {}
   };
-  const courseGroupName = typeof payload.name === "string" && payload.name ? payload.name : typeof payload.courseGroupName === "string" && payload.courseGroupName ? payload.courseGroupName : void 0;
+  const courseGroupName = courseGroupNameOf();
   const baseResult = {
     publicId: typeof payload.publicId === "string" && payload.publicId ? payload.publicId : options.publicId,
     ...courseGroupName ? { courseGroupName } : {},
@@ -58147,7 +58283,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 import {
   createCipheriv,
   createDecipheriv,
-  createHash,
+  createHash as createHash2,
   randomBytes,
   timingSafeEqual
 } from "node:crypto";
@@ -58716,11 +58852,11 @@ function scopeIsAllowed(scope) {
   return normalizeScope(scope) !== void 0;
 }
 function subjectFor(clientId) {
-  return createHash("sha256").update(`golf-intelligence:${clientId}`).digest("base64url");
+  return createHash2("sha256").update(`golf-intelligence:${clientId}`).digest("base64url");
 }
 function pkceMatches(verifier, expectedChallenge) {
   if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
-  const actual = createHash("sha256").update(verifier).digest("base64url");
+  const actual = createHash2("sha256").update(verifier).digest("base64url");
   return safeEqual(actual, expectedChallenge);
 }
 function safeEqual(actual, expected) {
