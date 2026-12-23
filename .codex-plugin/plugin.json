@@ -1,0 +1,26 @@
+{
+  "name": "golf",
+  "version": "1.0.10",
+  "description": "Proprietary StrackaGolf mapped course data: millions of updates a year with daily maintenance across 34,000+ courses. Hand-mapped. Every hole checked. Search is free. Scorecards, GPS course layers, and green slope images via API.",
+  "author": {
+    "name": "Golf Course Data by Stracka",
+    "email": "support@golfintelligence.com",
+    "url": "https://golfintelligence.com/"
+  },
+  "homepage": "https://golfintelligence.com/",
+  "repository": "https://github.com/golf-data/golf",
+  "license": "MIT",
+  "keywords": [
+    "golf",
+    "golf-course-data",
+    "golf-gps",
+    "scorecards",
+    "mapping",
+    "ai-agents",
+    "mcp",
+    "claude",
+    "chatgpt"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}
